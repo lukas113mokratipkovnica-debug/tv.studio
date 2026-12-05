@@ -8,28 +8,66 @@ namespace {
 using nlohmann::json;
 
 const std::string kMediaPrefix = "/media/";
+}  // namespace
 
-json image(const std::string& base, const int* widths, size_t count, int default_width, double aspect) {
+const std::string& media_prefix() { return kMediaPrefix; }
+
+namespace {
+
+std::string versioned(const std::string& url, std::int64_t version) {
+  return version > 0 ? url + "?v=" + std::to_string(version) : url;
+}
+
+json image(const std::string& base, const int* widths, size_t count, int default_width, double aspect,
+           std::int64_t version) {
   std::string srcset;
   for (size_t i = 0; i < count; ++i) {
     if (!srcset.empty()) srcset += ", ";
-    srcset += kMediaPrefix + base + "-" + std::to_string(widths[i]) + ".jpg " + std::to_string(widths[i]) + "w";
+    srcset += versioned(kMediaPrefix + base + "-" + std::to_string(widths[i]) + ".jpg", version) + " " +
+              std::to_string(widths[i]) + "w";
   }
-  return {{"src", kMediaPrefix + base + "-" + std::to_string(default_width) + ".jpg"},
+  return {{"src", versioned(kMediaPrefix + base + "-" + std::to_string(default_width) + ".jpg", version)},
           {"srcSet", srcset},
           {"width", default_width},
           {"height", static_cast<int>(default_width * aspect + 0.5)}};
 }
 
-json poster(const std::string& title_id) {
-  return image("library/" + title_id + "/poster", kPosterWidths, std::size(kPosterWidths), 480, 1.5);
+// Artwork per its mode: library renditions, an approved remote URL, or none (null; the
+// web app shows a designed placeholder).
+json artwork(const std::string& title_id, const char* name, const std::string& mode, const std::string& url,
+             std::int64_t version) {
+  const bool is_poster = std::string(name) == "poster";
+  const int width = is_poster ? 480 : 1280;
+  const double aspect = is_poster ? 1.5 : 9.0 / 16.0;
+  if (mode == "none") return nullptr;
+  if (mode == "remote") {
+    return {{"src", url}, {"srcSet", ""}, {"width", width}, {"height", static_cast<int>(width * aspect + 0.5)}};
+  }
+  return is_poster ? image("library/" + title_id + "/poster", kPosterWidths, std::size(kPosterWidths), 480, 1.5, version)
+                   : image("library/" + title_id + "/backdrop", kBackdropWidths, std::size(kBackdropWidths), 1280,
+                           9.0 / 16.0, version);
 }
-json backdrop(const std::string& title_id) {
-  return image("library/" + title_id + "/backdrop", kBackdropWidths, std::size(kBackdropWidths), 1280, 9.0 / 16.0);
+
+struct ArtworkRow {
+  std::string poster_mode = "library";
+  std::string poster_url;
+  std::string backdrop_mode = "library";
+  std::string backdrop_url;
+  std::int64_t version = 0;
+};
+
+ArtworkRow load_artwork(Database& db, const std::string& title_id) {
+  ArtworkRow a;
+  auto q = db.prepare(
+      "SELECT poster_mode, poster_url, backdrop_mode, backdrop_url, artwork_version FROM titles WHERE id = ?1;");
+  q.bind(1, title_id);
+  if (q.step()) a = ArtworkRow{q.text(0), q.text(1), q.text(2), q.text(3), q.int64(4)};
+  return a;
 }
-json still(const std::string& title_id, const std::string& episode_id) {
+
+json still(const std::string& title_id, const std::string& episode_id, std::int64_t version) {
   return image("library/" + title_id + "/" + episode_id + "/still", kStillWidths, std::size(kStillWidths), 640,
-               9.0 / 16.0);
+               9.0 / 16.0, version);
 }
 
 std::vector<std::string> genres_for(Database& db, const std::string& title_id) {
@@ -43,7 +81,11 @@ std::vector<std::string> genres_for(Database& db, const std::string& title_id) {
 constexpr const char* kSummaryColumns =
     "t.id, t.kind, t.name, t.synopsis, t.year, t.maturity_rating, t.runtime_seconds, t.featured,"
     " (SELECT COUNT(DISTINCT season_number) FROM episodes e WHERE e.title_id = t.id),"
-    " (SELECT COUNT(*) FROM episodes e WHERE e.title_id = t.id)";
+    " (SELECT COUNT(*) FROM episodes e WHERE e.title_id = t.id),"
+    " t.status, t.poster_mode, t.poster_url, t.backdrop_mode, t.backdrop_url, t.artwork_version";
+
+// Public queries only ever see published titles.
+constexpr const char* kPublished = "t.status = 'published'";
 
 json summary_from_row(Database& db, const Statement& q) {
   const std::string id = q.text(0);
@@ -56,10 +98,11 @@ json summary_from_row(Database& db, const Statement& q) {
             {"maturityRating", q.text(5)},
             {"featured", q.int64(7) != 0},
             {"genres", genres_for(db, id)},
-            {"poster", poster(id)},
-            {"backdrop", backdrop(id)}};
+            {"poster", artwork(id, "poster", q.text(11), q.text(12), q.int64(15))},
+            {"backdrop", artwork(id, "backdrop", q.text(13), q.text(14), q.int64(15))}};
   if (kind == "movie") {
     j["runtimeMinutes"] = q.is_null(6) ? 0 : (q.int64(6) + 59) / 60;
+    j["runtimeSeconds"] = q.is_null(6) ? 0 : q.int64(6);
   } else {
     j["seasonCount"] = q.int64(8);
     j["episodeCount"] = q.int64(9);
@@ -79,7 +122,8 @@ std::string like_pattern(const std::string& text) {
 json list_kind(Database& db, const std::string& kind, int limit) {
   json items = json::array();
   auto q = db.prepare(std::string("SELECT ") + kSummaryColumns +
-                      " FROM titles t WHERE t.kind = ?1 ORDER BY t.featured DESC, t.year DESC, t.name LIMIT ?2;");
+                      " FROM titles t WHERE t.kind = ?1 AND " + kPublished +
+                      " ORDER BY t.featured DESC, t.year DESC, t.name LIMIT ?2;");
   q.bind(1, kind).bind(2, limit);
   while (q.step()) items.push_back(summary_from_row(db, q));
   return items;
@@ -90,7 +134,8 @@ json catalog_home(Database& db) {
   json featured = nullptr;
   {
     auto q = db.prepare(std::string("SELECT ") + kSummaryColumns +
-                        " FROM titles t ORDER BY t.featured DESC, t.updated_at DESC, t.name LIMIT 1;");
+                        " FROM titles t WHERE " + kPublished +
+                        " ORDER BY t.featured DESC, t.updated_at DESC, t.name LIMIT 1;");
     if (q.step()) featured = summary_from_row(db, q);
   }
   return {{"featured", featured},
@@ -100,7 +145,7 @@ json catalog_home(Database& db) {
 }
 
 json catalog_list(Database& db, const TitleQuery& query) {
-  std::string where = " WHERE 1 = 1";
+  std::string where = std::string(" WHERE ") + kPublished;
   std::vector<std::variant<std::string, std::int64_t>> binds;
   auto param = [&](std::variant<std::string, std::int64_t> v) {
     binds.push_back(std::move(v));
@@ -154,21 +199,28 @@ json catalog_list(Database& db, const TitleQuery& query) {
 
 json catalog_genres(Database& db) {
   json out = json::array();
-  auto q = db.prepare("SELECT genre, COUNT(*) FROM title_genres GROUP BY genre ORDER BY genre;");
+  auto q = db.prepare(
+      "SELECT g.genre, COUNT(*) FROM title_genres g JOIN titles t ON t.id = g.title_id WHERE t.status = 'published'"
+      " GROUP BY g.genre ORDER BY g.genre;");
   while (q.step()) out.push_back({{"name", q.text(0)}, {"count", q.int64(1)}});
   return out;
 }
 
-std::optional<json> catalog_title(Database& db, const std::string& id) {
-  auto q = db.prepare(std::string("SELECT ") + kSummaryColumns + " FROM titles t WHERE t.id = ?1;");
+std::optional<json> catalog_title(Database& db, const std::string& id, bool include_drafts) {
+  auto q = db.prepare(std::string("SELECT ") + kSummaryColumns + " FROM titles t WHERE t.id = ?1" +
+                      (include_drafts ? "" : std::string(" AND ") + kPublished) + ";");
   q.bind(1, id);
   if (!q.step()) return std::nullopt;
   json j = summary_from_row(db, q);
+  j["status"] = q.text(10);
+  const std::int64_t version = q.int64(15);
+  const json fallback_still = j["backdrop"];
   if (j["kind"] == "series") {
     json seasons = json::array();
     auto e = db.prepare(
-        "SELECT id, season_number, episode_number, name, synopsis, runtime_seconds, has_still"
-        " FROM episodes WHERE title_id = ?1 ORDER BY season_number, episode_number;");
+        "SELECT e.id, e.season_number, e.episode_number, e.name, e.synopsis, e.runtime_seconds, e.has_still,"
+        " EXISTS (SELECT 1 FROM media_sources m WHERE m.episode_id = e.id)"
+        " FROM episodes e WHERE e.title_id = ?1 ORDER BY e.season_number, e.episode_number;");
     e.bind(1, id);
     while (e.step()) {
       const auto season = e.int64(1);
@@ -180,11 +232,17 @@ std::optional<json> catalog_title(Database& db, const std::string& id) {
                       {"episode", e.int64(2)},
                       {"name", e.text(3)},
                       {"synopsis", e.text(4)},
-                      {"runtimeMinutes", (e.int64(5) + 59) / 60}};
-      episode["still"] = e.int64(6) != 0 ? still(id, e.text(0)) : backdrop(id);
+                      {"runtimeMinutes", (e.int64(5) + 59) / 60},
+                      {"runtimeSeconds", e.int64(5)},
+                      {"available", e.int64(7) != 0}};
+      episode["still"] = e.int64(6) != 0 ? still(id, e.text(0), version) : fallback_still;
       seasons.back()["episodes"].push_back(episode);
     }
     j["seasons"] = seasons;
+  } else {
+    auto m = db.prepare("SELECT 1 FROM media_sources WHERE title_id = ?1 AND episode_id IS NULL LIMIT 1;");
+    m.bind(1, id);
+    j["available"] = m.step();
   }
   return j;
 }
@@ -195,7 +253,8 @@ std::optional<json> playback_info(Database& db, const std::string& title_id,
   std::string name;
   std::int64_t runtime = 0;
   {
-    auto q = db.prepare("SELECT kind, name, COALESCE(runtime_seconds, 0) FROM titles WHERE id = ?1;");
+    auto q = db.prepare(
+        "SELECT kind, name, COALESCE(runtime_seconds, 0) FROM titles WHERE id = ?1 AND status = 'published';");
     q.bind(1, title_id);
     if (!q.step()) return std::nullopt;
     kind = q.text(0);
@@ -203,7 +262,11 @@ std::optional<json> playback_info(Database& db, const std::string& title_id,
     runtime = q.int64(2);
   }
 
-  json result = {{"titleId", title_id}, {"titleName", name}, {"kind", kind}, {"backdrop", backdrop(title_id)}};
+  const ArtworkRow art = load_artwork(db, title_id);
+  json result = {{"titleId", title_id},
+                 {"titleName", name},
+                 {"kind", kind},
+                 {"backdrop", artwork(title_id, "backdrop", art.backdrop_mode, art.backdrop_url, art.version)}};
   std::optional<std::string> episode_id;
   if (kind == "series") {
     auto q = requested_episode
@@ -232,25 +295,43 @@ std::optional<json> playback_info(Database& db, const std::string& title_id,
       result["nextEpisode"] = {
           {"id", next.text(0)}, {"season", next.int64(1)}, {"episode", next.int64(2)}, {"name", next.text(3)}};
     }
+    auto previous = db.prepare(
+        "SELECT id, season_number, episode_number, name FROM episodes WHERE title_id = ?1"
+        " AND (season_number < ?2 OR (season_number = ?2 AND episode_number < ?3))"
+        " ORDER BY season_number DESC, episode_number DESC LIMIT 1;");
+    previous.bind(1, title_id).bind(2, season).bind(3, number);
+    result["previousEpisode"] = nullptr;
+    if (previous.step()) {
+      result["previousEpisode"] = {{"id", previous.text(0)},
+                                   {"season", previous.int64(1)},
+                                   {"episode", previous.int64(2)},
+                                   {"name", previous.text(3)}};
+    }
   } else if (requested_episode) {
     return std::nullopt;
   } else {
     result["episode"] = nullptr;
     result["nextEpisode"] = nullptr;
+    result["previousEpisode"] = nullptr;
   }
   result["durationSeconds"] = runtime;
 
   auto owner_clause = std::string(episode_id ? "episode_id = ?2" : "episode_id IS NULL");
   json sources = json::array();
   {
-    auto q = db.prepare("SELECT kind, path FROM media_sources WHERE title_id = ?1 AND " + owner_clause +
-                        " ORDER BY CASE kind WHEN 'hls' THEN 0 ELSE 1 END;");
+    // Lower position plays first; the Owner Panel orders sources. HLS before MP4 on ties.
+    auto q = db.prepare("SELECT id, kind, path, origin, label FROM media_sources WHERE title_id = ?1 AND " +
+                        owner_clause + " ORDER BY position, CASE kind WHEN 'hls' THEN 0 ELSE 1 END, id;");
     q.bind(1, title_id);
     if (episode_id) q.bind(2, *episode_id);
     while (q.step()) {
-      const std::string source_kind = q.text(0);
-      sources.push_back({{"type", source_kind},
-                         {"url", kMediaPrefix + q.text(1)},
+      const std::string source_kind = q.text(1);
+      const bool remote = q.text(3) == "remote";
+      sources.push_back({{"id", q.int64(0)},
+                         {"type", source_kind},
+                         {"url", remote ? q.text(2) : kMediaPrefix + q.text(2)},
+                         {"label", q.text(4)},
+                         {"origin", remote ? "remote" : "library"},
                          {"mimeType", source_kind == "hls" ? "application/vnd.apple.mpegurl" : "video/mp4"}});
     }
   }

@@ -1,5 +1,7 @@
 #include "config.hpp"
 
+#include "web_security.hpp"
+
 #include <cstdlib>
 #include <fstream>
 #include <optional>
@@ -131,13 +133,16 @@ Config load_config() {
   c.app_public_url = get("APP_PUBLIC_URL", c.app_public_url);
   c.bind_address = get("BIND_ADDRESS", c.bind_address);
   c.web_port = to_int("WEB_PORT", get("WEB_PORT", "5173"));
-  c.api_port = to_int("API_PORT", get("API_PORT", "8080"));
+  // Hosting platforms such as Render provide the port in PORT.
+  c.api_port = to_int("API_PORT", get("API_PORT", get("PORT", "8080")));
   c.database_path = resolve(get("DATABASE_PATH", "./var/data/milf-studios.sqlite3"));
   c.media_root = resolve(get("MEDIA_ROOT", "./var/media"));
   c.log_level = get("LOG_LEVEL", c.log_level);
   c.session_ttl_hours = to_int("SESSION_TTL_HOURS", get("SESSION_TTL_HOURS", "12"));
   c.session_idle_minutes = to_int("SESSION_IDLE_MINUTES", get("SESSION_IDLE_MINUTES", "120"));
   c.trust_proxy = to_bool(get("TRUST_PROXY", "false"));
+  if (const auto web_root = get("WEB_ROOT", ""); !web_root.empty()) c.web_root = resolve(web_root);
+  c.media_allowed_origins = parse_origin_allowlist(get("MEDIA_ALLOWED_ORIGINS", ""));
   const auto secure = get("COOKIE_SECURE", "auto");
   c.cookie_secure = secure == "auto" ? c.is_production() : to_bool(secure);
 

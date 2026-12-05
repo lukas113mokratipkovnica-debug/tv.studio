@@ -29,11 +29,21 @@ class LoginRateLimiter {
   std::unordered_map<std::string, std::deque<std::int64_t>> failures_;
 };
 
-struct AdminIdentity {
-  std::int64_t admin_id = 0;
-  std::string username;
+// The two private access levels. The role is decided on the server from the password
+// entered; the client never chooses it.
+enum class Role { owner, moderator };
+
+const char* role_name(Role role);
+std::optional<Role> parse_role(const std::string& name);
+
+struct AccessIdentity {
+  Role role = Role::moderator;
+  // Non-secret correlation ID for the audit log (for example "MOD-7Q4K2D"). A shared
+  // moderator password means this identifies a session, never an individual person.
+  std::string audit_id;
   std::string csrf_token;
   std::string token_hash;
+  std::int64_t expires_at = 0;
 };
 
 enum class SignInStatus { ok, invalid_credentials, rate_limited };
@@ -41,33 +51,53 @@ enum class SignInStatus { ok, invalid_credentials, rate_limited };
 struct SignInResult {
   SignInStatus status = SignInStatus::invalid_credentials;
   std::string session_token;  // Raw token for the cookie; only its hash is stored.
-  AdminIdentity identity;
+  AccessIdentity identity;
   int retry_after_seconds = 0;
 };
 
-class AuthService {
- public:
-  explicit AuthService(const Config& config);
+struct AccessStatus {
+  bool owner_configured = false;
+  bool moderator_configured = false;
+  std::int64_t owner_updated_at = 0;
+  std::int64_t moderator_updated_at = 0;
+  std::int64_t owner_sessions = 0;
+  std::int64_t moderator_sessions = 0;
+};
 
-  SignInResult sign_in(Database& db, const std::string& username, const std::string& password,
-                       const std::string& client_address, std::int64_t now);
-  std::optional<AdminIdentity> authenticate(Database& db, const std::string& session_token, std::int64_t now);
+class AccessService {
+ public:
+  explicit AccessService(const Config& config);
+
+  // Checks the password against both role credentials (always both, so timing does not
+  // reveal which role exists). Ends the caller's previous session, if any.
+  SignInResult sign_in(Database& db, const std::string& password, const std::string& client_address,
+                       const std::string& previous_token, std::int64_t now);
+  std::optional<AccessIdentity> authenticate(Database& db, const std::string& session_token, std::int64_t now);
   void sign_out(Database& db, const std::string& token_hash);
   std::int64_t session_ttl_ms() const;
 
-  static constexpr const char* kCookieName = "milf_admin_session";
+  static constexpr const char* kCookieName = "milf_private_session";
 
  private:
   const Config& config_;
   LoginRateLimiter by_address_;
-  LoginRateLimiter by_username_;
+  LoginRateLimiter global_;
 };
 
-// Returns an English error message, or an empty string when valid.
-std::string validate_admin_username(const std::string& username);
-std::string validate_admin_password(const std::string& password);
-// Throws std::runtime_error with an English message on failure.
-void create_admin(Database& db, const std::string& username, const std::string& password);
-bool delete_admin(Database& db, const std::string& username);
+// Password rules shared by the CLI. Returns an English error message, or "" when valid.
+std::string validate_access_password(const std::string& password);
+
+// Sets or rotates a role password: rejects a password identical to the other role's,
+// stores a new salted Argon2id hash, and ends every session of that role.
+// Throws std::runtime_error with an English message.
+void set_role_password(Database& db, Role role, const std::string& password, const std::string& actor);
+// Removes a role's credential and sessions (that role can no longer sign in).
+bool disable_role(Database& db, Role role, const std::string& actor);
+// Ends every session of a role. Returns the number of sessions ended.
+std::int64_t revoke_role_sessions(Database& db, Role role, std::int64_t now);
+AccessStatus access_status(Database& db, std::int64_t now);
+
+// Number of rows in the legacy admins table (kept for reference after migration 3).
+std::int64_t legacy_admin_count(Database& db);
 
 }  // namespace milf

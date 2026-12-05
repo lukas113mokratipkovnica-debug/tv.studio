@@ -2,12 +2,16 @@
 #include <termios.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
+#include <ctime>
 #include <iostream>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include "audit.hpp"
 #include "auth.hpp"
 #include "config.hpp"
 #include "database.hpp"
@@ -15,6 +19,7 @@
 #include "importer.hpp"
 #include "logger.hpp"
 #include "migrations.hpp"
+#include "security.hpp"
 
 namespace {
 
@@ -25,19 +30,28 @@ Usage: milf-studios-api <command> [options]
 
 Commands:
   serve                         Run migrations and start the API (default).
-  migrate                       Apply pending database migrations.
-  create-admin [--username NAME] [--password-stdin]
-                                Create an administrator. Prompts for the username
-                                and asks for the password twice with hidden input.
-                                --password-stdin reads the password from standard
-                                input instead (for automation).
-  delete-admin --username NAME  Delete an administrator and their sessions.
-  list-admins                   List administrator usernames, one per line.
+  migrate                       Apply pending database migrations (a populated
+                                database is backed up first).
+  set-owner-password [--password-stdin]
+                                Set or rotate the Owner Panel password. Asks twice
+                                with hidden input. Ends every owner session. Run it
+                                on the server to recover owner access.
+  set-moderator-password [--password-stdin]
+                                Set or rotate the shared Moderator Panel password.
+                                Ends every moderator session.
+  revoke-sessions --role owner|moderator|all
+                                End sessions without changing passwords.
+  disable-access --role owner|moderator
+                                Remove a role's password and end its sessions.
+  access-status                 Show which roles are set up and their session
+                                counts (never shows passwords or hashes).
   import <folder> [--skip-existing] [--force-media]
                                 Import a title folder that contains title.json.
   config                        Show the resolved settings.
   help                          Show this help.
 
+--password-stdin reads one line from standard input (for automation); passwords are
+never accepted as command-line arguments.
 Settings come from <repository>/.env; environment variables override them.
 )";
 }
@@ -77,48 +91,72 @@ std::string read_hidden(const std::string& prompt) {
 std::unique_ptr<milf::Database> open_database(const milf::Config& config) {
   std::filesystem::create_directories(config.database_path.parent_path());
   auto db = std::make_unique<milf::Database>(config.database_path);
-  milf::run_migrations(*db);
+  milf::run_migrations(*db, milf::migration_backup_path(config.database_path, milf::latest_migration_version()));
   return db;
 }
 
-int create_admin_command(const milf::Config& config, const std::vector<std::string>& args) {
-  std::string username = option_value(args, "--username");
+std::string console_actor() {
+  const char* user = std::getenv("USER");
+  return std::string("server console") + (user && *user ? " (" + std::string(user) + ")" : "");
+}
+
+int set_password_command(const milf::Config& config, milf::Role role, const std::vector<std::string>& args) {
   const bool from_stdin = has_flag(args, "--password-stdin");
-  if (username.empty()) {
-    if (from_stdin) {
-      std::cerr << "Error: --password-stdin needs --username NAME.\n";
+  for (const auto& a : args) {
+    if (a.rfind("--password=", 0) == 0 || a == "--password") {
+      std::cerr << "Error: passwords are never accepted as arguments. Use the hidden prompt or --password-stdin.\n";
       return 2;
     }
-    std::cout << "Administrator username: " << std::flush;
-    std::getline(std::cin, username);
   }
-  if (const auto error = milf::validate_admin_username(username); !error.empty()) {
-    std::cerr << "Error: " << error << '\n';
-    return 2;
-  }
+  const std::string role_label = milf::role_name(role);
   std::string password;
   if (from_stdin) {
     std::getline(std::cin, password);
+    if (!password.empty() && password.back() == '\r') password.pop_back();
   } else {
     if (!::isatty(STDIN_FILENO)) {
       std::cerr << "Error: run this command in an interactive terminal, or use --password-stdin.\n";
       return 2;
     }
-    password = read_hidden("Password (at least 12 characters, input hidden): ");
-    const auto confirm = read_hidden("Repeat the password: ");
+    password = read_hidden("New " + role_label + " password (at least 12 characters, input hidden): ");
+    const auto confirm = read_hidden("Repeat the " + role_label + " password: ");
     if (password != confirm) {
       std::cerr << "Error: the passwords do not match. Nothing was changed.\n";
       return 2;
     }
   }
-  if (const auto error = milf::validate_admin_password(password); !error.empty()) {
-    std::cerr << "Error: " << error << '\n';
+  if (const auto error = milf::validate_access_password(password); !error.empty()) {
+    std::cerr << "Error: " << error << " Nothing was changed.\n";
     return 2;
   }
   auto db = open_database(config);
-  milf::create_admin(*db, username, password);
-  std::cout << "Administrator \"" << username << "\" created. Double-click (or double-tap) the F in the "
-            << "MILF Studios logo to sign in.\n";
+  milf::set_role_password(*db, role, password, console_actor());
+  std::fill(password.begin(), password.end(), '\0');
+  std::cout << "The " << role_label << " password is set. Every existing " << role_label
+            << " session has been signed out.\n"
+            << "Open the private entrance by double-clicking (or double-tapping) the F in the MILF Studios logo.\n";
+  return 0;
+}
+
+int access_status_command(const milf::Config& config) {
+  auto db = open_database(config);
+  const auto s = milf::access_status(*db, milf::now_ms());
+  auto when = [](std::int64_t ms) {
+    if (ms == 0) return std::string("-");
+    const std::time_t t = static_cast<std::time_t>(ms / 1000);
+    std::tm tm{};
+    gmtime_r(&t, &tm);
+    char buf[32];
+    std::strftime(buf, sizeof buf, "%Y-%m-%d %H:%M UTC", &tm);
+    return std::string(buf);
+  };
+  std::cout << "Owner password:     " << (s.owner_configured ? "set (changed " + when(s.owner_updated_at) + ")" : "NOT SET")
+            << "\nModerator password: "
+            << (s.moderator_configured ? "set (changed " + when(s.moderator_updated_at) + ")" : "NOT SET")
+            << "\nActive sessions:    " << s.owner_sessions << " owner, " << s.moderator_sessions << " moderator\n";
+  if (!s.owner_configured && !s.moderator_configured) {
+    std::cout << "Private access is disabled until a password is set (set-owner-password).\n";
+  }
   return 0;
 }
 
@@ -139,31 +177,45 @@ int main(int argc, char** argv) {
     if (command == "migrate") {
       std::filesystem::create_directories(config.database_path.parent_path());
       milf::Database db(config.database_path);
-      const int applied = milf::run_migrations(db);
+      const int applied = milf::run_migrations(
+          db, milf::migration_backup_path(config.database_path, milf::latest_migration_version()));
       std::cout << "Database is up to date (" << applied << " migration(s) applied, schema version "
                 << milf::latest_migration_version() << ").\n";
       return 0;
     }
-    if (command == "create-admin") return create_admin_command(config, args);
-    if (command == "delete-admin") {
-      const auto username = option_value(args, "--username");
-      if (username.empty()) {
-        std::cerr << "Error: delete-admin needs --username NAME.\n";
+    if (command == "set-owner-password") return set_password_command(config, milf::Role::owner, args);
+    if (command == "set-moderator-password") return set_password_command(config, milf::Role::moderator, args);
+    if (command == "access-status") return access_status_command(config);
+    if (command == "revoke-sessions" || command == "disable-access") {
+      const auto role_arg = option_value(args, "--role");
+      const bool all = command == "revoke-sessions" && role_arg == "all";
+      const auto role = milf::parse_role(role_arg);
+      if (!role && !all) {
+        std::cerr << "Error: " << command << " needs --role owner" << (command == "revoke-sessions" ? "|moderator|all" : "|moderator")
+                  << ".\n";
         return 2;
       }
       auto db = open_database(config);
-      if (!milf::delete_admin(*db, username)) {
-        std::cerr << "No administrator named \"" << username << "\" exists.\n";
-        return 1;
+      if (command == "disable-access") {
+        milf::disable_role(*db, *role, console_actor());
+        std::cout << "The " << milf::role_name(*role) << " password was removed and its sessions ended.\n";
+        return 0;
       }
-      std::cout << "Administrator \"" << username << "\" deleted.\n";
+      std::int64_t ended = 0;
+      const auto now = milf::now_ms();
+      for (const auto r : {milf::Role::owner, milf::Role::moderator}) {
+        if (all || r == *role) {
+          ended += milf::revoke_role_sessions(*db, r, now);
+          milf::record_audit(*db, now, "console", console_actor(), "sessions.revoked", milf::role_name(r), "");
+        }
+      }
+      std::cout << "Ended " << ended << " session(s).\n";
       return 0;
     }
-    if (command == "list-admins") {
-      auto db = open_database(config);
-      auto q = db->prepare("SELECT username FROM admins ORDER BY username;");
-      while (q.step()) std::cout << q.text(0) << '\n';
-      return 0;
+    if (command == "create-admin" || command == "delete-admin" || command == "list-admins") {
+      std::cerr << "\"" << command << "\" was replaced by private access passwords. Use set-owner-password and "
+                << "set-moderator-password (see README, \"Private Access Setup\").\n";
+      return 2;
     }
     if (command == "import") {
       if (args.size() < 2 || args[1].rfind("--", 0) == 0) {
@@ -193,7 +245,9 @@ int main(int argc, char** argv) {
                 << "DATABASE_PATH:   " << config.database_path.string() << '\n'
                 << "MEDIA_ROOT:      " << config.media_root.string() << '\n'
                 << "Secure cookies:  " << (config.cookie_secure ? "yes" : "no") << '\n'
-                << "Trust proxy:     " << (config.trust_proxy ? "yes" : "no") << '\n';
+                << "Trust proxy:     " << (config.trust_proxy ? "yes" : "no") << '\n'
+                << "WEB_ROOT:        " << (config.web_root.empty() ? "(not served by the API)" : config.web_root.string()) << '\n'
+                << "Media origins:   " << config.media_allowed_origins.size() << " approved\n";
       return 0;
     }
     std::cerr << "Unknown command \"" << command << "\".\n\n";

@@ -22,6 +22,12 @@ struct Config {
   int session_idle_minutes = 120;
   bool trust_proxy = false;
   bool cookie_secure = false;
+  // Built frontend (dist/) served by the API itself, for single-service hosting such as
+  // Render. Empty: not served (nginx or Vite serves it).
+  std::filesystem::path web_root;
+  // https origins allowed for owner-supplied direct media and artwork URLs. Also added
+  // to the Content-Security-Policy.
+  std::vector<std::string> media_allowed_origins;
 
   bool is_production() const { return app_env == "production"; }
   // Origins allowed to send state-changing admin requests.

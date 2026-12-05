@@ -5,6 +5,9 @@
 #include <cstdio>
 #include <ctime>
 #include <mutex>
+#include <string>
+
+#include "web_security.hpp"
 
 namespace milf::log {
 namespace {
@@ -41,9 +44,12 @@ void write(Level level, std::string_view message) {
   gmtime_r(&t, &tm);
   char stamp[32];
   std::strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%S", &tm);
+  // Every line is redacted: no cookies, tokens, or passwords reach the log, and control
+  // characters cannot forge extra lines.
+  const std::string safe = redact_for_log(message);
   std::lock_guard lock(g_mutex);
   std::fprintf(stderr, "%s.%03dZ %-5s %.*s\n", stamp, static_cast<int>(ms), label(level),
-               static_cast<int>(message.size()), message.data());
+               static_cast<int>(safe.size()), safe.data());
   std::fflush(stderr);
 }
 

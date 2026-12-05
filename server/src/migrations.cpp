@@ -1,5 +1,7 @@
 #include "migrations.hpp"
 
+#include <ctime>
+
 #include <vector>
 
 #include "logger.hpp"
@@ -141,6 +143,93 @@ SELECT hour_start, title_id, SUM(starts), SUM(watched_ms) FROM (
   SELECT hour_start, title_id, 0, SUM(watched_ms) FROM watch_time GROUP BY 1, 2
 ) GROUP BY hour_start, title_id;
 )SQL"},
+      {3, "add private access roles, operations, and catalog management", R"SQL(
+-- One password per role. Only salted Argon2id hashes are stored.
+CREATE TABLE access_credentials (
+  role TEXT PRIMARY KEY CHECK (role IN ('owner', 'moderator')),
+  password_hash TEXT NOT NULL,
+  updated_at INTEGER NOT NULL,
+  origin TEXT NOT NULL
+);
+
+-- Transition from the single-administrator model: the oldest existing administrator's
+-- password hash becomes the owner password, so the owner keeps access. The admins table
+-- itself is kept unchanged.
+INSERT INTO access_credentials (role, password_hash, updated_at, origin)
+SELECT 'owner', password_hash, created_at, 'migrated from administrator account'
+FROM admins ORDER BY created_at, id LIMIT 1;
+
+CREATE TABLE access_sessions (
+  token_hash TEXT PRIMARY KEY,
+  role TEXT NOT NULL CHECK (role IN ('owner', 'moderator')),
+  audit_id TEXT NOT NULL,
+  csrf_token TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX idx_access_sessions_role ON access_sessions(role, expires_at);
+
+-- Old administrator sessions end; sign in again through the private entrance.
+DELETE FROM admin_sessions;
+
+CREATE TABLE audit_log (
+  id INTEGER PRIMARY KEY,
+  at INTEGER NOT NULL,
+  role TEXT NOT NULL,
+  audit_id TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX idx_audit_log_at ON audit_log(at);
+
+-- Operational reports: playback errors grouped by title, episode and error code.
+CREATE TABLE incidents (
+  id INTEGER PRIMARY KEY,
+  title_id TEXT NOT NULL,
+  episode_id TEXT,
+  code TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'acknowledged', 'resolved')),
+  first_seen_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL,
+  occurrences INTEGER NOT NULL DEFAULT 0,
+  sample_message TEXT NOT NULL DEFAULT '',
+  acknowledged_at INTEGER,
+  acknowledged_by TEXT,
+  resolved_at INTEGER,
+  resolved_by TEXT,
+  note TEXT NOT NULL DEFAULT '',
+  note_updated_at INTEGER,
+  note_by TEXT
+);
+CREATE UNIQUE INDEX idx_incidents_active ON incidents(title_id, COALESCE(episode_id, ''), code)
+  WHERE status != 'resolved';
+CREATE INDEX idx_incidents_last_seen ON incidents(last_seen_at);
+
+INSERT INTO incidents (title_id, episode_id, code, status, first_seen_at, last_seen_at, occurrences, sample_message)
+SELECT title_id, episode_id, code, 'open', MIN(occurred_at), MAX(occurred_at), COUNT(*), MAX(message)
+FROM playback_errors GROUP BY title_id, COALESCE(episode_id, ''), code;
+
+-- Catalog management. Existing titles stay published with their library artwork.
+ALTER TABLE titles ADD COLUMN status TEXT NOT NULL DEFAULT 'published' CHECK (status IN ('published', 'draft'));
+ALTER TABLE titles ADD COLUMN poster_mode TEXT NOT NULL DEFAULT 'library' CHECK (poster_mode IN ('library', 'remote', 'none'));
+ALTER TABLE titles ADD COLUMN poster_url TEXT NOT NULL DEFAULT '';
+ALTER TABLE titles ADD COLUMN backdrop_mode TEXT NOT NULL DEFAULT 'library' CHECK (backdrop_mode IN ('library', 'remote', 'none'));
+ALTER TABLE titles ADD COLUMN backdrop_url TEXT NOT NULL DEFAULT '';
+ALTER TABLE titles ADD COLUMN artwork_version INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX idx_titles_status ON titles(status, kind);
+
+-- Sources: 'library' files below MEDIA_ROOT (path) or 'remote' HTTPS URLs (path holds
+-- the full URL) from MEDIA_ALLOWED_ORIGINS. Lower position plays first.
+ALTER TABLE media_sources ADD COLUMN origin TEXT NOT NULL DEFAULT 'library' CHECK (origin IN ('library', 'remote'));
+ALTER TABLE media_sources ADD COLUMN label TEXT NOT NULL DEFAULT '';
+ALTER TABLE media_sources ADD COLUMN position INTEGER NOT NULL DEFAULT 100;
+UPDATE media_sources SET position = CASE kind WHEN 'hls' THEN 100 ELSE 110 END;
+
+-- Captions: 'library' (importer) or 'upload' (Owner Panel). Re-imports keep uploads.
+ALTER TABLE caption_tracks ADD COLUMN origin TEXT NOT NULL DEFAULT 'library' CHECK (origin IN ('library', 'upload'));
+)SQL"},
   };
   return list;
 }
@@ -149,12 +238,35 @@ SELECT hour_start, title_id, SUM(starts), SUM(watched_ms) FROM (
 
 int latest_migration_version() { return migrations().back().version; }
 
-int run_migrations(Database& db) {
+std::filesystem::path migration_backup_path(const std::filesystem::path& database_path, int next_version) {
+  const std::time_t t = std::time(nullptr);
+  std::tm tm{};
+  gmtime_r(&t, &tm);
+  char stamp[32];
+  std::strftime(stamp, sizeof stamp, "%Y%m%dT%H%M%SZ", &tm);
+  return database_path.string() + ".pre-v" + std::to_string(next_version) + "-" + stamp + ".bak";
+}
+
+int run_migrations(Database& db, const std::optional<std::filesystem::path>& backup_path, int up_to) {
   db.exec(
       "CREATE TABLE IF NOT EXISTS schema_migrations ("
       " version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL);");
+  if (backup_path) {
+    std::int64_t current = 0;
+    {
+      auto q = db.prepare("SELECT COALESCE(MAX(version), 0) FROM schema_migrations;");
+      q.step();
+      current = q.int64(0);
+    }
+    if (current > 0 && current < latest_migration_version()) {
+      // A populated database is about to change shape: keep a consistent copy first.
+      db.prepare("VACUUM INTO ?1;").bind(1, backup_path->string()).run();
+      log::info("Saved a database backup before migrating: " + backup_path->string());
+    }
+  }
   int applied = 0;
   for (const auto& m : migrations()) {
+    if (m.version > up_to) break;
     Transaction tx(db);
     auto check = db.prepare("SELECT 1 FROM schema_migrations WHERE version = ?1;");
     check.bind(1, m.version);

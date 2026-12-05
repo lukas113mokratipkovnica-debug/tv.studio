@@ -1,5 +1,7 @@
 #include "analytics.hpp"
 
+#include "operations.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <map>
@@ -154,7 +156,13 @@ EventOutcome AnalyticsService::record(Database& db, const PlaybackEvent& event, 
           .bind(5, event.error_message)
           .bind(6, now)
           .run();
-      if (db.changes() == 0) outcome = EventOutcome::duplicate;
+      if (db.changes() == 0) {
+        outcome = EventOutcome::duplicate;
+      } else {
+        record_incident(db, event.title_id, event.episode_id,
+                        event.error_code.empty() ? std::string("unknown") : event.error_code, event.error_message,
+                        now);
+      }
       break;
     }
   }

@@ -158,6 +158,8 @@ void run_ffmpeg(std::vector<std::string> args, const std::string& what) {
   if (run_process(args).exit_code != 0) throw std::runtime_error("ffmpeg failed while " + what + ".");
 }
 
+}  // namespace
+
 void make_renditions(const fs::path& source, const fs::path& dest_base, const int* widths, size_t count,
                      double aspect, bool force) {
   for (size_t i = 0; i < count; ++i) {
@@ -172,6 +174,8 @@ void make_renditions(const fs::path& source, const fs::path& dest_base, const in
                "resizing " + source.filename().string());
   }
 }
+
+namespace {
 
 double probe_duration(const fs::path& video) {
   const auto r = run_process({"ffprobe", "-v", "error", "-show_entries", "format=duration", "-of",
@@ -355,9 +359,12 @@ ImportResult import_title(const Config& config, Database& db, const fs::path& fo
       .bind(8, spec.featured ? 1 : 0)
       .bind(9, now)
       .run();
-  for (const char* table : {"title_genres", "media_sources", "caption_tracks", "episodes"}) {
-    db.prepare(std::string("DELETE FROM ") + table + " WHERE title_id = ?1;").bind(1, spec.id).run();
-  }
+  // Replace only what the importer owns. Owner Panel changes survive a re-import:
+  // remote sources, uploaded captions, episodes added in the panel, publication status,
+  // and artwork set in the panel.
+  db.prepare("DELETE FROM title_genres WHERE title_id = ?1;").bind(1, spec.id).run();
+  db.prepare("DELETE FROM media_sources WHERE title_id = ?1 AND origin = 'library';").bind(1, spec.id).run();
+  db.prepare("DELETE FROM caption_tracks WHERE title_id = ?1 AND origin = 'library';").bind(1, spec.id).run();
   for (const auto& g : spec.genres) {
     db.prepare("INSERT OR IGNORE INTO title_genres (title_id, genre) VALUES (?1, ?2);")
         .bind(1, spec.id)
@@ -369,7 +376,10 @@ ImportResult import_title(const Config& config, Database& db, const fs::path& fo
     const auto& ep = spec.episodes[i];
     db.prepare(
           "INSERT INTO episodes (id, title_id, season_number, episode_number, name, synopsis, runtime_seconds,"
-          " has_still) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1);")
+          " has_still) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)"
+          " ON CONFLICT(id) DO UPDATE SET season_number = excluded.season_number,"
+          " episode_number = excluded.episode_number, name = excluded.name, synopsis = excluded.synopsis,"
+          " runtime_seconds = excluded.runtime_seconds, has_still = 1 WHERE episodes.title_id = excluded.title_id;")
         .bind(1, ep.id)
         .bind(2, spec.id)
         .bind(3, ep.season)

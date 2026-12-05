@@ -12,11 +12,19 @@
 
 #include <json.hpp>
 
+#include <filesystem>
+#include <fstream>
+#include <regex>
+#include <sstream>
+
+#include "audit.hpp"
 #include "catalog.hpp"
 #include "database.hpp"
 #include "logger.hpp"
 #include "migrations.hpp"
+#include "operations.hpp"
 #include "security.hpp"
+#include "web_security.hpp"
 
 namespace milf {
 namespace {
@@ -73,11 +81,28 @@ std::string cookie_value(const Request& req, const std::string& name) {
   return {};
 }
 
+// The private session cookie is scoped to /api: page loads never carry it.
 std::string session_cookie(const Config& config, const std::string& value, std::int64_t max_age_seconds) {
-  std::string cookie = std::string(AuthService::kCookieName) + "=" + value +
-                       "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" + std::to_string(max_age_seconds);
+  std::string cookie = std::string(AccessService::kCookieName) + "=" + value +
+                       "; Path=/api; HttpOnly; SameSite=Strict; Max-Age=" + std::to_string(max_age_seconds);
   if (config.cookie_secure) cookie += "; Secure";
   return cookie;
+}
+
+constexpr size_t kMaxJsonBody = 64 * 1024;
+constexpr size_t kMaxUploadBody = 11 * 1024 * 1024;
+
+// Upload routes read their body only after the session check (content reader).
+bool is_upload_route(const Request& req) {
+  static const std::regex pattern(R"(^/api/owner/titles/[a-z0-9-]{1,80}/(captions|artwork/(poster|backdrop))$)");
+  return req.method == "POST" && std::regex_match(req.path, pattern);
+}
+
+std::string read_text_file(const std::filesystem::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  return ss.str();
 }
 
 bool is_json_request(const Request& req) {
@@ -123,9 +148,35 @@ void configure_server(httplib::Server& server, AppContext& app) {
   const Config& config = app.config;
   auto db = [&config]() -> Database& { return thread_database(config.database_path); };
 
-  server.set_payload_max_length(64 * 1024);
+  // The global limit fits artwork uploads; the pre-routing handler below holds every
+  // other request to 64 KiB before its body is read.
+  server.set_payload_max_length(kMaxUploadBody);
   server.set_keep_alive_timeout(5);
-  server.set_read_timeout(10);
+  server.set_read_timeout(30);
+
+  server.set_pre_routing_handler([](const Request& req, Response& res) {
+    if (req.method != "POST" && req.method != "PUT" && req.method != "PATCH" && req.method != "DELETE") {
+      return httplib::Server::HandlerResponse::Unhandled;
+    }
+    const bool upload = is_upload_route(req);
+    if (req.has_header("Transfer-Encoding") && !req.has_header("Content-Length")) {
+      send_error(res, 411, "length_required", "Send a Content-Length header.");
+      return httplib::Server::HandlerResponse::Handled;
+    }
+    const auto length_header = req.get_header_value("Content-Length");
+    size_t length = 0;
+    try {
+      length = length_header.empty() ? 0 : static_cast<size_t>(std::stoull(length_header));
+    } catch (const std::exception&) {
+      send_error(res, 400, "invalid_length", "Content-Length is not valid.");
+      return httplib::Server::HandlerResponse::Handled;
+    }
+    if (length > (upload ? kMaxUploadBody : kMaxJsonBody)) {
+      send_error(res, 413, "payload_too_large", "The request body is too large.");
+      return httplib::Server::HandlerResponse::Handled;
+    }
+    return httplib::Server::HandlerResponse::Unhandled;
+  });
 
   // Static media with byte ranges, ETag/Last-Modified and conditional requests.
   if (!server.set_mount_point("/media", config.media_root.string())) {
@@ -136,9 +187,24 @@ void configure_server(httplib::Server& server, AppContext& app) {
   server.set_file_extension_and_mimetype_mapping("m4s", "video/iso.segment");
   server.set_file_extension_and_mimetype_mapping("vtt", "text/vtt; charset=utf-8");
 
-  server.set_post_routing_handler([](const Request& req, Response& res) {
+  // Built web app (single-service hosting). Mounted after /media so media wins.
+  const bool serve_web = !config.web_root.empty() && std::filesystem::is_directory(config.web_root);
+  if (serve_web && !server.set_mount_point("/", config.web_root.string())) {
+    throw std::runtime_error("WEB_ROOT is not a readable folder: " + config.web_root.string());
+  }
+  if (!config.web_root.empty() && !serve_web) {
+    log::warn("WEB_ROOT " + config.web_root.string() + " does not exist; the web app is not served by the API.");
+  }
+
+  const std::string csp = content_security_policy(config.media_allowed_origins);
+  server.set_post_routing_handler([csp, &config](const Request& req, Response& res) {
     res.set_header("X-Content-Type-Options", "nosniff");
     res.set_header("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.set_header("X-Frame-Options", "DENY");
+    res.set_header("Content-Security-Policy", csp);
+    res.set_header("Cross-Origin-Opener-Policy", "same-origin");
+    res.set_header("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()");
+    if (config.cookie_secure) res.set_header("Strict-Transport-Security", "max-age=31536000");
     if (starts_with(req.path, "/media/")) {
       if (res.status == 200 || res.status == 206 || res.status == 304) {
         res.set_header("Cache-Control", cache_control_for_media(req.path));
@@ -146,8 +212,22 @@ void configure_server(httplib::Server& server, AppContext& app) {
       } else {
         res.set_header("Cache-Control", "no-store");
       }
+    } else if (starts_with(req.path, "/api/private/") || starts_with(req.path, "/api/ops/") ||
+               starts_with(req.path, "/api/owner/")) {
+      // Private data never enters shared or browser caches.
+      res.set_header("Cache-Control", "no-store, private");
+      res.set_header("Vary", "Cookie");
+      res.set_header("X-Robots-Tag", "noindex, nofollow");
+    } else if (starts_with(req.path, "/assets/") && res.status == 200) {
+      res.set_header("Cache-Control", "public, max-age=31536000, immutable");
+    } else if (!starts_with(req.path, "/api/") && res.status == 200 && !res.has_header("Cache-Control")) {
+      // index.html and other top-level files: always revalidate.
+      res.set_header("Cache-Control", "no-cache");
     } else if (!res.has_header("Cache-Control")) {
       res.set_header("Cache-Control", "no-store");
+    }
+    if (starts_with(req.path, "/owner") || starts_with(req.path, "/moderator")) {
+      res.set_header("X-Robots-Tag", "noindex, nofollow");
     }
   });
 
@@ -163,8 +243,16 @@ void configure_server(httplib::Server& server, AppContext& app) {
     send_error(res, 500, "internal_error", "Something went wrong on the server. Please try again.");
   });
 
-  server.set_error_handler([](const Request& req, Response& res) {
+  server.set_error_handler([serve_web, &config](const Request& req, Response& res) {
     if (!res.body.empty()) return;
+    if (res.status == 404 && serve_web && (req.method == "GET" || req.method == "HEAD") &&
+        !starts_with(req.path, "/api/") && !starts_with(req.path, "/media/") && !starts_with(req.path, "/assets/")) {
+      // Single-page app: client-side routes (/title/..., /owner) load index.html.
+      res.status = 200;
+      res.set_content(read_text_file(config.web_root / "index.html"), "text/html; charset=utf-8");
+      res.set_header("Cache-Control", "no-cache");
+      return;
+    }
     if (res.status == 404) {
       send_error(res, 404, "not_found", starts_with(req.path, "/media/") ? "Media file not found." : "Not found.");
     } else if (res.status == 413) {
@@ -223,6 +311,7 @@ void configure_server(httplib::Server& server, AppContext& app) {
   });
 
   server.Get("/api/catalog/titles/:id", [db](const Request& req, Response& res) {
+    // Published titles only (drafts are visible in the Owner Panel).
     const auto id = req.path_params.at("id");
     if (!is_valid_slug(id)) return send_error(res, 404, "not_found", "Title not found.");
     auto title = catalog_title(db(), id);
@@ -271,17 +360,26 @@ void configure_server(httplib::Server& server, AppContext& app) {
     send_json(res, 202, {{"status", label}});
   });
 
-  // ---- Admin API --------------------------------------------------------------
-  // Every admin route goes through require_admin(); state changes also need the CSRF
-  // token issued with the session and an allowed Origin.
-  auto require_admin = [db, &app](const Request& req, Response& res, bool state_change) -> std::optional<AdminIdentity> {
+  // ---- Private access (owner and moderator) ------------------------------------
+  // Permission matrix, enforced here for every protected route:
+  //   /api/ops/*    owner and moderator (live viewers, operational reports)
+  //   /api/owner/*  owner only (analytics, catalog, audit, sessions, system health)
+  // A missing, expired, or revoked session is 401; a moderator on an owner route is 403.
+  // State changes also need an allowed Origin and the session's CSRF token.
+  enum class Need { any_role, owner };
+  auto require_role = [db, &app](const Request& req, Response& res, Need need,
+                                 bool state_change) -> std::optional<AccessIdentity> {
     if (state_change && !origin_allowed(app.config, req)) {
       send_error(res, 403, "forbidden_origin", "This request came from a site that is not allowed.");
       return std::nullopt;
     }
-    auto identity = app.auth.authenticate(db(), cookie_value(req, AuthService::kCookieName), now_ms());
+    auto identity = app.access.authenticate(db(), cookie_value(req, AccessService::kCookieName), now_ms());
     if (!identity) {
-      send_error(res, 401, "unauthorized", "Sign in as an administrator to continue.");
+      send_error(res, 401, "unauthorized", "Your private session has ended. Open Private Access again.");
+      return std::nullopt;
+    }
+    if (need == Need::owner && identity->role != Role::owner) {
+      send_error(res, 403, "forbidden", "This action is available in the Owner Panel only.");
       return std::nullopt;
     }
     if (state_change && !constant_time_equals(req.get_header_value("X-CSRF-Token"), identity->csrf_token)) {
@@ -290,64 +388,318 @@ void configure_server(httplib::Server& server, AppContext& app) {
     }
     return identity;
   };
+  auto send_owner = [](Response& res, const OwnerResult& r) {
+    if (r.status >= 400) return send_error(res, r.status, r.code, r.message);
+    send_json(res, r.status, r.body);
+  };
+  auto session_json = [](const AccessIdentity& id) {
+    return json{{"authenticated", true},
+                {"role", role_name(id.role)},
+                {"auditId", id.audit_id},
+                {"csrfToken", id.csrf_token},
+                {"expiresAt", id.expires_at},
+                {"home", id.role == Role::owner ? "/owner" : "/moderator"}};
+  };
 
-  server.Post("/api/admin/sign-in", [db, &app](const Request& req, Response& res) {
+  server.Post("/api/private/sign-in", [db, &app, session_json](const Request& req, Response& res) {
     if (!origin_allowed(app.config, req)) {
       return send_error(res, 403, "forbidden_origin", "This request came from a site that is not allowed.");
     }
     auto body = parse_body(req, res);
     if (!body) return;
-    const auto username = trim(string_field(*body, "username"));
     const auto password = string_field(*body, "password");
-    if (username.empty() || password.empty() || username.size() > 64 || password.size() > 256) {
-      return send_error(res, 400, "invalid_credentials_format", "Enter your username and password.");
-    }
+    const auto next = string_field(*body, "next");
     const auto address = client_address(app.config, req);
-    auto result = app.auth.sign_in(db(), username, password, address, now_ms());
+    const std::string generic = "That password did not open Private Access.";
+    if (password.empty() || password.size() > 256) {
+      return send_error(res, 401, "invalid_credentials", generic);
+    }
+    auto result = app.access.sign_in(db(), password, address, cookie_value(req, AccessService::kCookieName), now_ms());
     if (result.status == SignInStatus::rate_limited) {
       res.set_header("Retry-After", std::to_string(result.retry_after_seconds));
-      log::warn("Sign-in rate limit reached for " + address);
+      log::warn("Private access rate limit reached for " + address);
       return send_error(res, 429, "too_many_attempts",
-                        "Too many sign-in attempts. Try again in " + std::to_string(result.retry_after_seconds) +
-                            " seconds.");
+                        "Too many attempts. Try again in " + std::to_string(result.retry_after_seconds) + " seconds.");
     }
     if (result.status != SignInStatus::ok) {
-      log::warn("Failed administrator sign-in from " + address);
-      return send_error(res, 401, "invalid_credentials", "The username or password is incorrect.");
+      log::warn("Failed private access attempt from " + address);
+      return send_error(res, 401, "invalid_credentials", generic);
     }
-    log::info("Administrator " + result.identity.username + " signed in from " + address);
-    res.set_header("Set-Cookie", session_cookie(app.config, result.session_token, app.auth.session_ttl_ms() / 1000));
-    send_json(res, 200, {{"authenticated", true},
-                         {"username", result.identity.username},
-                         {"csrfToken", result.identity.csrf_token}});
+    log::info(std::string("Private access: ") + role_name(result.identity.role) + " session " +
+              result.identity.audit_id + " started from " + address);
+    res.set_header("Set-Cookie", session_cookie(app.config, result.session_token, app.access.session_ttl_ms() / 1000));
+    json out = session_json(result.identity);
+    // Only same-origin panel paths for the signed-in role are honored.
+    const std::string prefix = result.identity.role == Role::owner ? "/owner" : "/moderator";
+    if (is_safe_redirect_path(next) && next.rfind(prefix, 0) == 0) out["home"] = next;
+    send_json(res, 200, out);
   });
 
-  server.Get("/api/admin/session", [require_admin](const Request& req, Response& res) {
-    auto identity = require_admin(req, res, false);
+  server.Get("/api/private/session", [require_role, session_json](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::any_role, false);
     if (!identity) return;
-    send_json(res, 200, {{"authenticated", true}, {"username", identity->username}, {"csrfToken", identity->csrf_token}});
+    send_json(res, 200, session_json(*identity));
   });
 
-  server.Post("/api/admin/sign-out", [db, &app, require_admin](const Request& req, Response& res) {
-    auto identity = require_admin(req, res, true);
+  server.Post("/api/private/sign-out", [db, &app, require_role](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::any_role, true);
     if (!identity) return;
-    app.auth.sign_out(db(), identity->token_hash);
+    app.access.sign_out(db(), identity->token_hash);
+    record_audit(db(), now_ms(), role_name(identity->role), identity->audit_id, "session.signed_out", "", "");
     res.set_header("Set-Cookie", session_cookie(app.config, "", 0));
+    res.set_header("Clear-Site-Data", "\"cache\"");
     send_json(res, 200, {{"authenticated", false}});
   });
 
-  server.Get("/api/admin/stats", [db, &app, require_admin](const Request& req, Response& res) {
-    if (!require_admin(req, res, false)) return;
+  // ---- Operations: owner and moderator --------------------------------------------
+  server.Get("/api/ops/live", [db, require_role](const Request& req, Response& res) {
+    if (!require_role(req, res, Need::any_role, false)) return;
+    send_json(res, 200, live_overview(db(), now_ms()));
+  });
+
+  server.Get("/api/ops/incidents", [db, require_role](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::any_role, false);
+    if (!identity) return;
+    const auto status = req.has_param("status") ? req.get_param_value("status") : std::string("active");
+    if (status != "active" && status != "open" && status != "acknowledged" && status != "resolved" && status != "all") {
+      return send_error(res, 400, "invalid_status", "status must be active, open, acknowledged, resolved, or all.");
+    }
+    send_json(res, 200, list_incidents(db(), identity->role, status, 200));
+  });
+
+  server.Post("/api/ops/incidents/:id", [db, require_role](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::any_role, true);
+    if (!identity) return;
+    std::int64_t id = 0;
+    try {
+      id = std::stoll(req.path_params.at("id"));
+    } catch (const std::exception&) {
+      return send_error(res, 404, "not_found", "Report not found.");
+    }
+    auto body = parse_body(req, res);
+    if (!body) return;
+    const auto action = parse_incident_action(string_field(*body, "action"));
+    if (!action) return send_error(res, 400, "invalid_action", "action must be acknowledge, resolve, reopen, or note.");
+    const auto note = trim(string_field(*body, "note"));
+    if (note.size() > 500) return send_error(res, 400, "invalid_note", "Notes must be 500 characters or fewer.");
+    for (const unsigned char c : note) {
+      if ((c < 0x20 && c != '\n') || c == 0x7f) return send_error(res, 400, "invalid_note", "Notes must be plain text.");
+    }
+    const auto result = update_incident(db(), id, *action, note, *identity, now_ms());
+    if (!result.found) return send_error(res, 404, "not_found", "Report not found.");
+    if (!result.error.empty()) return send_error(res, 409, "invalid_transition", result.error);
+    send_json(res, 200, result.incident);
+  });
+
+  // ---- Owner only -------------------------------------------------------------------
+  server.Get("/api/owner/overview", [db, &app, require_role](const Request& req, Response& res) {
+    if (!require_role(req, res, Need::owner, false)) return;
+    send_json(res, 200, owner_overview(db(), app.config, app.started_at, now_ms()));
+  });
+
+  server.Get("/api/owner/stats", [db, &app, require_role](const Request& req, Response& res) {
+    if (!require_role(req, res, Need::owner, false)) return;
     const auto range = req.has_param("range") ? req.get_param_value("range") : std::string("7d");
     if (!is_valid_range(range)) return send_error(res, 400, "invalid_range", "range must be 24h, 7d, or 30d.");
     send_json(res, 200, app.analytics.stats(db(), range, now_ms()));
   });
 
-  server.Get("/api/admin/live", [db, &app, require_admin](const Request& req, Response& res) {
-    if (!require_admin(req, res, false)) return;
-    const auto now = now_ms();
-    send_json(res, 200, {{"watchingNow", app.analytics.watching_now(db(), now)}, {"at", now}});
+  server.Get("/api/owner/audit", [db, require_role](const Request& req, Response& res) {
+    if (!require_role(req, res, Need::owner, false)) return;
+    const auto role = req.get_param_value("role");
+    if (!role.empty() && role != "owner" && role != "moderator" && role != "console") {
+      return send_error(res, 400, "invalid_role", "role must be owner, moderator, or console.");
+    }
+    send_json(res, 200, {{"items", list_audit(db(), role, 200)}});
   });
+
+  server.Post("/api/owner/sessions/revoke-moderators", [db, require_role](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::owner, true);
+    if (!identity) return;
+    const auto now = now_ms();
+    const auto ended = revoke_role_sessions(db(), Role::moderator, now);
+    record_audit(db(), now, "owner", identity->audit_id, "sessions.revoked", "moderator",
+                 std::to_string(ended) + " session(s) ended");
+    send_json(res, 200, {{"ended", ended}});
+  });
+
+  server.Get("/api/owner/titles", [db, &app, require_role](const Request& req, Response& res) {
+    if (!require_role(req, res, Need::owner, false)) return;
+    send_json(res, 200, app.owner.list_titles(db()));
+  });
+
+  server.Post("/api/owner/titles", [db, &app, require_role, send_owner](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::owner, true);
+    if (!identity) return;
+    auto body = parse_body(req, res);
+    if (!body) return;
+    send_owner(res, app.owner.create_title(db(), *body, *identity));
+  });
+
+  server.Get("/api/owner/titles/:id", [db, &app, require_role, send_owner](const Request& req, Response& res) {
+    if (!require_role(req, res, Need::owner, false)) return;
+    const auto id = req.path_params.at("id");
+    if (!is_valid_slug(id)) return send_error(res, 404, "not_found", "Title not found.");
+    send_owner(res, app.owner.title_detail(db(), id));
+  });
+
+  server.Patch("/api/owner/titles/:id", [db, &app, require_role, send_owner](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::owner, true);
+    if (!identity) return;
+    const auto id = req.path_params.at("id");
+    if (!is_valid_slug(id)) return send_error(res, 404, "not_found", "Title not found.");
+    auto body = parse_body(req, res);
+    if (!body) return;
+    send_owner(res, app.owner.update_title(db(), id, *body, *identity));
+  });
+
+  server.Get("/api/owner/titles/:id/delete-preview", [db, &app, require_role, send_owner](const Request& req, Response& res) {
+    if (!require_role(req, res, Need::owner, false)) return;
+    const auto id = req.path_params.at("id");
+    if (!is_valid_slug(id)) return send_error(res, 404, "not_found", "Title not found.");
+    send_owner(res, app.owner.delete_preview(db(), id));
+  });
+
+  server.Delete("/api/owner/titles/:id", [db, &app, require_role, send_owner](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::owner, true);
+    if (!identity) return;
+    const auto id = req.path_params.at("id");
+    if (!is_valid_slug(id)) return send_error(res, 404, "not_found", "Title not found.");
+    auto body = parse_body(req, res);
+    if (!body) return;
+    send_owner(res, app.owner.delete_title(db(), id, string_field(*body, "confirmName"), *identity));
+  });
+
+  server.Post("/api/owner/titles/:id/episodes", [db, &app, require_role, send_owner](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::owner, true);
+    if (!identity) return;
+    const auto id = req.path_params.at("id");
+    if (!is_valid_slug(id)) return send_error(res, 404, "not_found", "Title not found.");
+    auto body = parse_body(req, res);
+    if (!body) return;
+    send_owner(res, app.owner.create_episode(db(), id, *body, *identity));
+  });
+
+  server.Patch("/api/owner/episodes/:id", [db, &app, require_role, send_owner](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::owner, true);
+    if (!identity) return;
+    const auto id = req.path_params.at("id");
+    if (!is_valid_slug(id)) return send_error(res, 404, "not_found", "Episode not found.");
+    auto body = parse_body(req, res);
+    if (!body) return;
+    send_owner(res, app.owner.update_episode(db(), id, *body, *identity));
+  });
+
+  server.Delete("/api/owner/episodes/:id", [db, &app, require_role, send_owner](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::owner, true);
+    if (!identity) return;
+    const auto id = req.path_params.at("id");
+    if (!is_valid_slug(id)) return send_error(res, 404, "not_found", "Episode not found.");
+    send_owner(res, app.owner.delete_episode(db(), id, *identity));
+  });
+
+  server.Post("/api/owner/sources", [db, &app, require_role, send_owner](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::owner, true);
+    if (!identity) return;
+    auto body = parse_body(req, res);
+    if (!body) return;
+    send_owner(res, app.owner.add_source(db(), *body, *identity));
+  });
+
+  auto numeric_id = [](const Request& req) -> std::optional<std::int64_t> {
+    try {
+      const auto& raw = req.path_params.at("id");
+      size_t used = 0;
+      const auto v = std::stoll(raw, &used);
+      if (used != raw.size() || v <= 0) return std::nullopt;
+      return v;
+    } catch (const std::exception&) {
+      return std::nullopt;
+    }
+  };
+
+  server.Patch("/api/owner/sources/:id", [db, &app, require_role, send_owner, numeric_id](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::owner, true);
+    if (!identity) return;
+    const auto id = numeric_id(req);
+    if (!id) return send_error(res, 404, "not_found", "Source not found.");
+    auto body = parse_body(req, res);
+    if (!body) return;
+    send_owner(res, app.owner.update_source(db(), *id, *body, *identity));
+  });
+
+  server.Delete("/api/owner/sources/:id", [db, &app, require_role, send_owner, numeric_id](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::owner, true);
+    if (!identity) return;
+    const auto id = numeric_id(req);
+    if (!id) return send_error(res, 404, "not_found", "Source not found.");
+    send_owner(res, app.owner.delete_source(db(), *id, *identity));
+  });
+
+  server.Delete("/api/owner/captions/:id", [db, &app, require_role, send_owner, numeric_id](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::owner, true);
+    if (!identity) return;
+    const auto id = numeric_id(req);
+    if (!id) return send_error(res, 404, "not_found", "Caption track not found.");
+    send_owner(res, app.owner.delete_caption(db(), *id, *identity));
+  });
+
+  // Uploads: authenticate first, then read at most the allowed bytes.
+  auto read_limited = [](const httplib::ContentReader& reader, size_t limit, std::string& body) {
+    bool too_large = false;
+    reader([&](const char* data, size_t length) {
+      if (body.size() + length > limit) {
+        too_large = true;
+        return false;
+      }
+      body.append(data, length);
+      return true;
+    });
+    return !too_large;
+  };
+
+  server.Post("/api/owner/titles/:id/captions",
+              [db, &app, require_role, send_owner, read_limited](const Request& req, Response& res,
+                                                                const httplib::ContentReader& reader) {
+                auto identity = require_role(req, res, Need::owner, true);
+                if (!identity) return;
+                std::string body;
+                if (!read_limited(reader, OwnerCatalog::kMaxCaptionBytes, body)) {
+                  return send_error(res, 413, "invalid_size", "Caption files must be 2 MiB or smaller.");
+                }
+                std::optional<std::string> episode;
+                if (req.has_param("episode") && !req.get_param_value("episode").empty()) {
+                  episode = req.get_param_value("episode");
+                }
+                send_owner(res, app.owner.upload_caption(db(), req.path_params.at("id"), episode,
+                                                         req.get_param_value("language"), trim(req.get_param_value("label")),
+                                                         req.get_param_value("default") == "1", body, *identity));
+              });
+
+  server.Post("/api/owner/titles/:id/artwork/:kind",
+              [db, &app, require_role, send_owner, read_limited](const Request& req, Response& res,
+                                                                const httplib::ContentReader& reader) {
+                auto identity = require_role(req, res, Need::owner, true);
+                if (!identity) return;
+                std::string body;
+                if (!read_limited(reader, OwnerCatalog::kMaxArtworkBytes, body)) {
+                  return send_error(res, 413, "invalid_size", "Artwork must be 10 MiB or smaller.");
+                }
+                send_owner(res, app.owner.upload_artwork(db(), req.path_params.at("id"), req.path_params.at("kind"),
+                                                         body, *identity));
+              });
+
+  server.Put("/api/owner/titles/:id/artwork/:kind", [db, &app, require_role, send_owner](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::owner, true);
+    if (!identity) return;
+    auto body = parse_body(req, res);
+    if (!body) return;
+    send_owner(res, app.owner.set_artwork(db(), req.path_params.at("id"), req.path_params.at("kind"), *body, *identity));
+  });
+
+  // Any other /api path: JSON 404 (never the web app).
+  server.Get(R"(/api/.*)", [](const Request&, Response& res) { send_error(res, 404, "not_found", "Not found."); });
+
 }
 
 int run_server(const Config& config) {
@@ -362,7 +714,7 @@ int run_server(const Config& config) {
   std::filesystem::create_directories(config.media_root);
   {
     Database db(config.database_path);
-    run_migrations(db);
+    run_migrations(db, migration_backup_path(config.database_path, latest_migration_version()));
   }
 
   AppContext app(config);

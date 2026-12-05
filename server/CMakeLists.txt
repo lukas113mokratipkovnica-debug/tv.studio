@@ -36,6 +36,10 @@ add_library(milf_core STATIC
   src/migrations.cpp
   src/security.cpp
   src/auth.cpp
+  src/audit.cpp
+  src/operations.cpp
+  src/owner_catalog.cpp
+  src/web_security.cpp
   src/analytics.cpp
   src/catalog.cpp
   src/importer.cpp

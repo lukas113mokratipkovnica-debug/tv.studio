@@ -9,12 +9,16 @@
 #include <vector>
 
 #include "analytics.hpp"
+#include "audit.hpp"
 #include "auth.hpp"
 #include "catalog.hpp"
 #include "config.hpp"
 #include "database.hpp"
 #include "logger.hpp"
 #include "migrations.hpp"
+#include "operations.hpp"
+#include "owner_catalog.hpp"
+#include "web_security.hpp"
 #include "security.hpp"
 
 namespace fs = std::filesystem;
@@ -184,60 +188,153 @@ TEST(rate_limits_failed_sign_ins) {
   EXPECT_EQ(limiter.retry_after_seconds("ip:1", T0 + 15 * 60 * 1000 + 1), 0);
 }
 
-TEST(signs_in_and_out_with_server_side_sessions) {
+std::int64_t count_rows(Database& db, const std::string& sql) {
+  auto q = db.prepare(sql);
+  q.step();
+  return q.int64(0);
+}
+
+TEST(private_access_is_disabled_until_passwords_are_set) {
   TempDb t;
   const Config config = test_config();
-  AuthService auth(config);
-  create_admin(*t.db, "owner", "a-very-long-password");
-  bool duplicate_rejected = false;
-  try {
-    create_admin(*t.db, "OWNER", "another-long-password");
-  } catch (const std::exception&) {
-    duplicate_rejected = true;
-  }
-  EXPECT(duplicate_rejected);
+  AccessService access(config);
+  auto r = access.sign_in(*t.db, "any-password-at-all", "10.0.0.1", "", T0);
+  EXPECT(r.status == SignInStatus::invalid_credentials);
+  const auto status = access_status(*t.db, T0);
+  EXPECT(!status.owner_configured);
+  EXPECT(!status.moderator_configured);
+}
 
-  auto bad = auth.sign_in(*t.db, "owner", "wrong-password-here", "10.0.0.1", T0);
-  EXPECT(bad.status == SignInStatus::invalid_credentials);
-  auto unknown = auth.sign_in(*t.db, "nobody", "a-very-long-password", "10.0.0.1", T0);
-  EXPECT(unknown.status == SignInStatus::invalid_credentials);
-
-  auto ok = auth.sign_in(*t.db, "owner", "a-very-long-password", "10.0.0.1", T0);
-  EXPECT(ok.status == SignInStatus::ok);
-  EXPECT(!ok.session_token.empty());
-  EXPECT(!ok.identity.csrf_token.empty());
+TEST(role_is_decided_by_the_password) {
+  TempDb t;
+  const Config config = test_config();
+  AccessService access(config);
+  set_role_password(*t.db, Role::owner, "owner-password-0001", "test");
+  set_role_password(*t.db, Role::moderator, "moderator-pass-0002", "test");
+  auto owner = access.sign_in(*t.db, "owner-password-0001", "10.0.0.1", "", T0);
+  auto moderator = access.sign_in(*t.db, "moderator-pass-0002", "10.0.0.2", "", T0);
+  auto wrong = access.sign_in(*t.db, "owner-password-0002", "10.0.0.3", "", T0);
+  EXPECT(owner.status == SignInStatus::ok && owner.identity.role == Role::owner);
+  EXPECT(moderator.status == SignInStatus::ok && moderator.identity.role == Role::moderator);
+  EXPECT(wrong.status == SignInStatus::invalid_credentials);
+  EXPECT(owner.identity.audit_id.rfind("OWN-", 0) == 0);
+  EXPECT(moderator.identity.audit_id.rfind("MOD-", 0) == 0);
+  // Only hashes are stored: neither the password nor the raw session token.
+  EXPECT_EQ(count_rows(*t.db, "SELECT COUNT(*) FROM access_credentials WHERE password_hash LIKE '$argon2id$%';"), 2);
   {
-    auto q = t.db->prepare("SELECT COUNT(*) FROM admin_sessions WHERE token_hash = ?1;");
-    q.bind(1, ok.session_token);
+    auto q = t.db->prepare("SELECT COUNT(*) FROM access_sessions WHERE token_hash = ?1;");
+    q.bind(1, owner.session_token);
     q.step();
-    EXPECT_EQ(q.int64(0), 0);  // The raw token is never stored.
+    EXPECT_EQ(q.int64(0), 0);
   }
-  auto who = auth.authenticate(*t.db, ok.session_token, T0 + 1000);
-  EXPECT(who.has_value());
-  if (who) EXPECT_EQ(who->username, std::string("owner"));
-  EXPECT(!auth.authenticate(*t.db, "not-a-real-token", T0).has_value());
-  // Absolute expiry.
-  EXPECT(!auth.authenticate(*t.db, ok.session_token, T0 + 12LL * 3600 * 1000 + 1).has_value());
+  auto who = access.authenticate(*t.db, moderator.session_token, T0 + 1000);
+  EXPECT(who.has_value() && who->role == Role::moderator);
+}
 
-  auto again = auth.sign_in(*t.db, "owner", "a-very-long-password", "10.0.0.1", T0);
-  EXPECT(auth.authenticate(*t.db, again.session_token, T0).has_value());
-  auth.sign_out(*t.db, again.identity.token_hash);
-  EXPECT(!auth.authenticate(*t.db, again.session_token, T0).has_value());
+TEST(rejects_identical_owner_and_moderator_passwords) {
+  TempDb t;
+  set_role_password(*t.db, Role::owner, "shared-password-123", "test");
+  bool rejected = false;
+  try {
+    set_role_password(*t.db, Role::moderator, "shared-password-123", "test");
+  } catch (const std::exception& e) {
+    rejected = std::string(e.what()).find("different") != std::string::npos;
+  }
+  EXPECT(rejected);
+  bool too_short = false;
+  try {
+    set_role_password(*t.db, Role::moderator, "short", "test");
+  } catch (const std::exception&) {
+    too_short = true;
+  }
+  EXPECT(too_short);
+}
 
-  // Idle expiry.
-  auto idle = auth.sign_in(*t.db, "owner", "a-very-long-password", "10.0.0.1", T0);
-  EXPECT(!auth.authenticate(*t.db, idle.session_token, T0 + 121LL * 60 * 1000).has_value());
+TEST(rotation_and_revocation_end_only_that_roles_sessions) {
+  TempDb t;
+  const Config config = test_config();
+  AccessService access(config);
+  set_role_password(*t.db, Role::owner, "owner-password-0001", "test");
+  set_role_password(*t.db, Role::moderator, "moderator-pass-0002", "test");
+  auto owner = access.sign_in(*t.db, "owner-password-0001", "10.0.0.1", "", T0);
+  auto mod = access.sign_in(*t.db, "moderator-pass-0002", "10.0.0.2", "", T0);
+  set_role_password(*t.db, Role::moderator, "moderator-pass-0003", "test");
+  EXPECT(!access.authenticate(*t.db, mod.session_token, T0 + 1).has_value());
+  EXPECT(access.authenticate(*t.db, owner.session_token, T0 + 1).has_value());
+  EXPECT(access.sign_in(*t.db, "moderator-pass-0002", "10.0.0.2", "", T0 + 2).status == SignInStatus::invalid_credentials);
+  auto mod2 = access.sign_in(*t.db, "moderator-pass-0003", "10.0.0.2", "", T0 + 3);
+  EXPECT(mod2.status == SignInStatus::ok);
+  EXPECT_EQ(revoke_role_sessions(*t.db, Role::moderator, T0 + 4), 1);
+  EXPECT(!access.authenticate(*t.db, mod2.session_token, T0 + 5).has_value());
+  EXPECT(access.authenticate(*t.db, owner.session_token, T0 + 5).has_value());
+  set_role_password(*t.db, Role::owner, "owner-password-0009", "test");
+  EXPECT(!access.authenticate(*t.db, owner.session_token, T0 + 6).has_value());
+  EXPECT(count_rows(*t.db, "SELECT COUNT(*) FROM audit_log WHERE action = 'credential.rotated';") >= 3);
+  disable_role(*t.db, Role::moderator, "test");
+  EXPECT(access.sign_in(*t.db, "moderator-pass-0003", "10.0.0.2", "", T0 + 7).status == SignInStatus::invalid_credentials);
+}
+
+TEST(sessions_renew_on_sign_in_and_expire) {
+  TempDb t;
+  const Config config = test_config();
+  AccessService access(config);
+  set_role_password(*t.db, Role::owner, "owner-password-0001", "test");
+  auto first = access.sign_in(*t.db, "owner-password-0001", "10.0.0.1", "", T0);
+  auto second = access.sign_in(*t.db, "owner-password-0001", "10.0.0.1", first.session_token, T0 + 10);
+  EXPECT(second.session_token != first.session_token);
+  EXPECT(!access.authenticate(*t.db, first.session_token, T0 + 20).has_value());  // Old session replaced.
+  EXPECT(access.authenticate(*t.db, second.session_token, T0 + 20).has_value());
+  EXPECT(!access.authenticate(*t.db, second.session_token, T0 + 12LL * 3600 * 1000 + 11).has_value());  // Absolute.
+  auto idle = access.sign_in(*t.db, "owner-password-0001", "10.0.0.1", "", T0);
+  EXPECT(!access.authenticate(*t.db, idle.session_token, T0 + 121LL * 60 * 1000).has_value());  // Idle.
+  auto out = access.sign_in(*t.db, "owner-password-0001", "10.0.0.1", "", T0);
+  access.sign_out(*t.db, out.identity.token_hash);
+  EXPECT(!access.authenticate(*t.db, out.session_token, T0 + 1).has_value());
+  EXPECT(!access.authenticate(*t.db, "not-a-real-token", T0).has_value());
 }
 
 TEST(sign_in_is_rate_limited_per_address) {
   TempDb t;
   const Config config = test_config();
-  AuthService auth(config);
-  create_admin(*t.db, "owner", "a-very-long-password");
-  for (int i = 0; i < 5; ++i) auth.sign_in(*t.db, "owner", "wrong-password-xx", "10.0.0.9", T0);
-  auto blocked = auth.sign_in(*t.db, "owner", "a-very-long-password", "10.0.0.9", T0 + 1);
+  AccessService access(config);
+  set_role_password(*t.db, Role::owner, "owner-password-0001", "test");
+  for (int i = 0; i < 5; ++i) access.sign_in(*t.db, "wrong-password-xx", "10.0.0.9", "", T0);
+  auto blocked = access.sign_in(*t.db, "owner-password-0001", "10.0.0.9", "", T0 + 1);
   EXPECT(blocked.status == SignInStatus::rate_limited);
   EXPECT(blocked.retry_after_seconds > 0);
+  EXPECT(access.sign_in(*t.db, "owner-password-0001", "10.0.0.10", "", T0 + 1).status == SignInStatus::ok);
+}
+
+TEST(existing_administrator_becomes_the_owner_after_upgrade) {
+  const auto dir = fs::temp_directory_path() / ("milf-upgrade-" + random_token(6));
+  fs::create_directories(dir);
+  {
+    Database db(dir / "old.sqlite3");
+    run_migrations(db, std::nullopt, 2);  // The schema before private access roles.
+    db.prepare("INSERT INTO admins (username, password_hash, created_at) VALUES ('first', ?1, 1), ('second', ?2, 2);")
+        .bind(1, hash_password("first-admin-password"))
+        .bind(2, hash_password("second-admin-password"))
+        .run();
+    db.exec(
+        "INSERT INTO titles (id, kind, name, synopsis, year, created_at, updated_at) VALUES ('kept', 'movie', 'Kept', '', 2020, 1, 1);"
+        "INSERT INTO playback_sessions (id, viewer_id, title_id, started_at, last_event_at) VALUES ('session-0001', 'viewer-0001', 'kept', 5, 5);"
+        "INSERT INTO playback_errors (session_id, title_id, code, message, occurred_at) VALUES ('session-0001', 'kept', 'media_network', 'x', 7);");
+  }
+  Database db(dir / "old.sqlite3");
+  const auto backup = dir / "backup.bak";
+  EXPECT_EQ(run_migrations(db, backup), latest_migration_version() - 2);
+  EXPECT(fs::exists(backup));  // A populated database is copied before it changes.
+  const Config config = test_config();
+  AccessService access(config);
+  auto r = access.sign_in(db, "first-admin-password", "10.0.0.1", "", T0);
+  EXPECT(r.status == SignInStatus::ok && r.identity.role == Role::owner);
+  EXPECT(access.sign_in(db, "second-admin-password", "10.0.0.2", "", T0).status == SignInStatus::invalid_credentials);
+  EXPECT_EQ(count_rows(db, "SELECT COUNT(*) FROM admins;"), 2);  // Kept for reference.
+  EXPECT_EQ(count_rows(db, "SELECT COUNT(*) FROM titles WHERE id = 'kept' AND status = 'published';"), 1);
+  EXPECT_EQ(count_rows(db, "SELECT COUNT(*) FROM playback_sessions;"), 1);
+  EXPECT_EQ(count_rows(db, "SELECT COUNT(*) FROM incidents WHERE code = 'media_network' AND occurrences = 1;"), 1);
+  EXPECT_EQ(run_migrations(db, backup), 0);
+  fs::remove_all(dir);
 }
 
 TEST(counts_one_start_per_playback_session) {
@@ -422,6 +519,141 @@ TEST(builds_playback_info_with_next_episode) {
   EXPECT(!playback_info(*t.db, "missing", std::nullopt).has_value());
   auto detail = catalog_title(*t.db, "northbound");
   EXPECT(detail.has_value() && (*detail)["seasons"][0]["episodes"].size() == 2);
+}
+
+TEST(playback_errors_open_reports_that_moderators_can_triage) {
+  TempDb t;
+  seed_catalog(*t.db);
+  AnalyticsService a;
+  auto e = event(PlaybackEventType::error, "playback-e001");
+  e.error_code = "media_network";
+  e.error_message = "<script>alert(1)</script>";
+  a.record(*t.db, e, T0);
+  auto e2 = event(PlaybackEventType::error, "playback-e002");
+  e2.error_code = "media_network";
+  a.record(*t.db, e2, T0 + 5000);
+  auto list = list_incidents(*t.db, Role::moderator, "active", 50);
+  EXPECT_EQ(list["items"].size(), size_t(1));
+  const auto incident = list["items"][0];
+  EXPECT_EQ(incident["occurrences"].get<int>(), 2);
+  EXPECT_EQ(incident["firstSeenAt"].get<std::int64_t>(), T0);
+  EXPECT(!incident.contains("sampleMessage"));  // Moderators do not get raw messages.
+  EXPECT(list_incidents(*t.db, Role::owner, "active", 50)["items"][0].contains("sampleMessage"));
+
+  AccessIdentity mod{Role::moderator, "MOD-TEST01", "csrf", "hash", 0};
+  const auto id = incident["id"].get<std::int64_t>();
+  auto ack = update_incident(*t.db, id, IncidentAction::acknowledge, "Looking into the CDN.", mod, T0 + 6000);
+  EXPECT(ack.found && ack.error.empty());
+  EXPECT_EQ(ack.incident["status"].get<std::string>(), std::string("acknowledged"));
+  EXPECT_EQ(ack.incident["acknowledgedBy"].get<std::string>(), std::string("moderator MOD-TEST01"));
+  EXPECT(!update_incident(*t.db, id, IncidentAction::acknowledge, "", mod, T0 + 7000).error.empty());
+  EXPECT(update_incident(*t.db, id, IncidentAction::resolve, "", mod, T0 + 8000).error.empty());
+  // A new error after resolution starts a new report.
+  auto e3 = event(PlaybackEventType::error, "playback-e003");
+  e3.error_code = "media_network";
+  a.record(*t.db, e3, T0 + 9000);
+  EXPECT_EQ(list_incidents(*t.db, Role::moderator, "all", 50)["items"].size(), size_t(2));
+  EXPECT(!update_incident(*t.db, id, IncidentAction::reopen, "", mod, T0 + 9500).error.empty());
+  EXPECT(count_rows(*t.db, "SELECT COUNT(*) FROM audit_log WHERE role = 'moderator' AND audit_id = 'MOD-TEST01';") >= 2);
+}
+
+TEST(validates_owner_supplied_media_urls) {
+  const std::vector<std::string> allowed = {"https://cdn.example.com", "https://media.example.org:8443"};
+  EXPECT(check_media_url("https://cdn.example.com/movies/a.m3u8", allowed).ok);
+  std::string long_url = "https://cdn.example.com/v/" + std::string(3000, 'a') +
+                         ".mp4?Expires=1900000000&Signature=abc%2Fdef%3D%3D&Key-Pair-Id=K2";
+  EXPECT(check_media_url(long_url, allowed).ok);
+  EXPECT(check_media_url("https://media.example.org:8443/x.mp4", allowed).ok);
+  EXPECT(!check_media_url("http://cdn.example.com/a.mp4", allowed).ok);
+  EXPECT(!check_media_url("https://evil.example.net/a.mp4", allowed).ok);
+  EXPECT(!check_media_url("https://cdn.example.com.evil.net/a.mp4", allowed).ok);
+  EXPECT(!check_media_url("https://user:pass@cdn.example.com/a.mp4", allowed).ok);
+  EXPECT(!check_media_url("https://cdn.example.com/a b.mp4", allowed).ok);
+  EXPECT(!check_media_url("javascript:alert(1)", allowed).ok);
+  EXPECT(!check_media_url("https://cdn.example.com/" + std::string(9000, 'a'), allowed).ok);
+  EXPECT(!check_media_url("https://cdn.example.com/a.mp4\n", allowed).ok);
+  const auto parsed = parse_origin_allowlist("https://CDN.example.com/, https://media.example.org:8443");
+  EXPECT_EQ(parsed.size(), size_t(2));
+  EXPECT_EQ(parsed[0], std::string("https://cdn.example.com"));
+  bool rejected = false;
+  try {
+    parse_origin_allowlist("http://insecure.example.com");
+  } catch (const std::exception&) {
+    rejected = true;
+  }
+  EXPECT(rejected);
+  const auto csp = content_security_policy(parsed);
+  EXPECT(csp.find("media-src 'self' blob: https://cdn.example.com") != std::string::npos);
+  EXPECT(csp.find("frame-ancestors 'none'") != std::string::npos);
+  EXPECT(csp.find("unsafe-inline") == std::string::npos);
+}
+
+TEST(redacts_secrets_from_logs_and_checks_redirects) {
+  const auto line = redact_for_log("Cookie: milf_private_session=abc123; other=1 {\"password\":\"hunter2-hunter2\"} ?token=xyz\nINJECTED");
+  EXPECT(line.find("abc123") == std::string::npos);
+  EXPECT(line.find("hunter2") == std::string::npos);
+  EXPECT(line.find("xyz") == std::string::npos);
+  EXPECT(line.find('\n') == std::string::npos);
+  EXPECT(is_safe_redirect_path("/owner"));
+  EXPECT(is_safe_redirect_path("/moderator/reports"));
+  EXPECT(!is_safe_redirect_path("//evil.example.com/owner"));
+  EXPECT(!is_safe_redirect_path("https://evil.example.com"));
+  EXPECT(!is_safe_redirect_path("/\\evil.example.com"));
+  EXPECT(!is_safe_redirect_path("/title/x"));
+}
+
+TEST(converts_captions_and_detects_images) {
+  const auto vtt = srt_to_vtt("1\r\n00:00:01,000 --> 00:00:02,500\r\nHello, world\r\n");
+  EXPECT(looks_like_vtt(vtt));
+  EXPECT(vtt.find("00:00:01.000 --> 00:00:02.500") != std::string::npos);
+  EXPECT(vtt.find("Hello, world") != std::string::npos);
+  EXPECT(looks_like_vtt("WEBVTT\n\n"));
+  EXPECT(!looks_like_vtt("<html>WEBVTT"));
+  EXPECT_EQ(image_type(std::string("\xFF\xD8\xFF\xE0", 4)), std::string("jpg"));
+  EXPECT_EQ(image_type(std::string("\x89PNG\r\n\x1a\n", 8)), std::string("png"));
+  EXPECT_EQ(image_type("<svg onload=alert(1)>"), std::string(""));
+}
+
+TEST(owner_sources_drafts_and_playback_order) {
+  TempDb t;
+  seed_catalog(*t.db);
+  Config config = test_config();
+  config.media_allowed_origins = {"https://cdn.example.com"};
+  OwnerCatalog owner(config);
+  AccessIdentity me{Role::owner, "OWN-TEST01", "csrf", "hash", 0};
+  auto bad = owner.add_source(*t.db, {{"titleId", "glass-harbor"}, {"url", "https://other.example.com/a.m3u8"}}, me);
+  EXPECT_EQ(bad.status, 400);
+  const std::string signed_url = "https://cdn.example.com/a/master.m3u8?token=" + std::string(1500, 'x') + "%3D";
+  auto ok = owner.add_source(*t.db, {{"titleId", "glass-harbor"}, {"url", signed_url}, {"label", "CDN"}, {"position", 1}}, me);
+  EXPECT_EQ(ok.status, 201);
+  auto info = playback_info(*t.db, "glass-harbor", std::nullopt);
+  EXPECT(info.has_value());
+  EXPECT_EQ((*info)["sources"][0]["url"].get<std::string>(), signed_url);  // Assigned source plays first.
+  EXPECT_EQ((*info)["sources"][0]["type"].get<std::string>(), std::string("hls"));
+  EXPECT_EQ((*info)["sources"].size(), size_t(3));
+  // The audit log records the origin, never the signed URL.
+  EXPECT_EQ(count_rows(*t.db, "SELECT COUNT(*) FROM audit_log WHERE detail LIKE '%token=%';"), 0);
+  // Series sources need an episode of that series.
+  EXPECT_EQ(owner.add_source(*t.db, {{"titleId", "northbound"}, {"url", "https://cdn.example.com/x.mp4"}}, me).status, 400);
+  // Drafts disappear from public endpoints and playback.
+  EXPECT_EQ(owner.update_title(*t.db, "glass-harbor", {{"status", "draft"}}, me).status, 200);
+  EXPECT(!catalog_title(*t.db, "glass-harbor").has_value());
+  EXPECT(catalog_title(*t.db, "glass-harbor", true).has_value());
+  EXPECT(!playback_info(*t.db, "glass-harbor", std::nullopt).has_value());
+  TitleQuery q;
+  q.search = "glass";
+  EXPECT_EQ(catalog_list(*t.db, q)["total"].get<int>(), 0);
+  // Deleting needs the exact name and reports what goes.
+  EXPECT_EQ(owner.delete_title(*t.db, "northbound", "northbound", me).status, 400);
+  auto deleted = owner.delete_title(*t.db, "northbound", "Northbound Signal", me);
+  EXPECT_EQ(deleted.status, 200);
+  EXPECT_EQ(deleted.body["removed"]["episodes"].get<int>(), 2);
+  EXPECT_EQ(count_rows(*t.db, "SELECT COUNT(*) FROM episodes WHERE title_id = 'northbound';"), 0);
+  // Sort and search inputs never reach SQL text.
+  TitleQuery inj;
+  inj.search = "x' OR 1=1; DROP TABLE titles; --";
+  EXPECT_EQ(catalog_list(*t.db, inj)["total"].get<int>(), 0);
+  EXPECT_EQ(count_rows(*t.db, "SELECT COUNT(*) FROM titles;"), 2);
 }
 
 int main() {
