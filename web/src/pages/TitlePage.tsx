@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { Link, useParams } from 'react-router';
 
-import { api, ApiError, watchPath, type Episode, type TitleDetail } from '../api';
+import { api, ApiError, watchPath, type Episode, type FilmCredits, type TitleDetail } from '../api';
 import { Artwork } from '../components/Artwork';
 import { Icon } from '../components/Icon';
 import { POSTER_SIZES } from '../components/PosterCard';
@@ -255,7 +255,44 @@ export default function TitlePage() {
       </div>
 
       <Episodes title={title} targetId={target.episode?.id} />
+      {title.credits && <FilmCreditsSection credits={title.credits} />}
     </article>
+  );
+}
+
+/** The film's own credits and licence, apart from the MILF Studios footer credits. */
+function FilmCreditsSection({ credits }: { credits: FilmCredits }) {
+  const link = (href: string, text: string) => (
+    <a href={href} target="_blank" rel="noopener noreferrer">
+      {text}
+    </a>
+  );
+  return (
+    <section className="film-credits" aria-labelledby="film-credits-heading" data-testid="film-credits">
+      <h2 id="film-credits-heading" className="film-credits__heading">
+        {credits.heading ?? 'Film credits'}
+      </h2>
+      {credits.lines && credits.lines.length > 0 && (
+        <ul className="film-credits__lines">
+          {credits.lines.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      )}
+      {credits.attribution && <p className="film-credits__attribution">{credits.attribution}</p>}
+      {credits.license && (
+        <p className="film-credits__meta">
+          License: {link(credits.license.url, credits.license.name)}
+          {credits.licenseInfoUrl && <> · {link(credits.licenseInfoUrl, 'License and attribution terms')}</>}
+          {credits.source?.page && <> · Source: {link(credits.source.page, credits.source.name ?? 'Official download')}</>}
+        </p>
+      )}
+      {credits.notes?.map((note) => (
+        <p className="film-credits__note" key={note}>
+          {note}
+        </p>
+      ))}
+    </section>
   );
 }
 

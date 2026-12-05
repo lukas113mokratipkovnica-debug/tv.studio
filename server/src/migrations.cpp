@@ -427,6 +427,11 @@ UPDATE titles SET
                                WHERE d.kind = titles.kind AND COALESCE(d.draft_title_id, d.matched_title_id) = titles.id
                                ORDER BY d.id LIMIT 1), '');
 )SQL"},
+      {8, "film credits and licence shown on the title page", R"SQL(
+-- JSON from title.json "credits": attribution lines, licence, official source and the
+-- checksum of the imported file. Shown on the title page, apart from the site footer.
+ALTER TABLE titles ADD COLUMN credits TEXT NOT NULL DEFAULT '';
+)SQL"},
   };
   return list;
 }

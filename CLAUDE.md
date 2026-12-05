@@ -84,6 +84,19 @@ the flag through `storageState` in `playwright.config.ts`; `tests/e2e/intro.spec
   `media_sources` / `remote_sources`. Never use CineJoy images.
 - Tests: `server/tests/test_main.cpp` (artwork_*, stable_ids_keep_a_remake_apart_from_the_original).
 
+## Big Buck Bunny, the first verified film (do not break)
+- `scripts/import-big-buck-bunny.mjs` (`npm run import:big-buck-bunny`; Render Shell:
+  `node /app/scripts/import-big-buck-bunny.mjs`) downloads the official Blender zip and
+  press kit, checks pinned sizes and SHA-256, ffprobes the film, then runs
+  `milf-studios-api import --preserve-owner-edits`. Staging sits next to the database;
+  the film lives only in `MEDIA_ROOT/library/big-buck-bunny/` (never Git, never the image,
+  never at startup). A repeat run is a no-op ("Already imported and verified").
+- The importer copies H.264 and converts other audio to AAC; `video.tmp.mp4` is renamed into
+  place only when complete, so a failed import keeps the last working copy.
+- `titles.credits` (migration 8, JSON) is shown on the title page (`film-credits`), apart from
+  the footer. License CC BY 3.0; keep the Blender Foundation attribution.
+- Tests: `server/tests/test_main.cpp` (reimport_keeps_owner_edits_and_stores_credits).
+
 ## Private access rules
 - Private access is disabled until a password is set with `set-owner-password` /
   `set-moderator-password` (hidden prompt or `--password-stdin`; never an argument).

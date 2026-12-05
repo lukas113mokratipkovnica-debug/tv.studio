@@ -1,5 +1,7 @@
 #include "importer.hpp"
 
+#include "artwork.hpp"
+
 #include <algorithm>
 #include <fstream>
 #include <optional>
@@ -55,6 +57,8 @@ struct TitleSpec {
   bool hls = true;
   std::vector<CaptionSpec> captions;
   std::vector<EpisodeSpec> episodes;
+  std::string credits;  // JSON text, or empty
+  json artwork;         // provenance per placement: {"poster": {...}, "backdrop": {...}}
 };
 
 [[noreturn]] void invalid(const std::string& message) { throw std::runtime_error("title.json: " + message); }
@@ -126,6 +130,15 @@ TitleSpec parse_spec(const fs::path& folder) {
   t.poster = source_file(folder, require_string(j, "poster", ""), "Poster image");
   t.backdrop = source_file(folder, require_string(j, "backdrop", ""), "Backdrop image");
   t.hls = j.value("hls", true);
+  if (j.contains("credits")) {
+    if (!j["credits"].is_object()) invalid("\"credits\" must be an object.");
+    t.credits = j["credits"].dump();
+    if (t.credits.size() > 16 * 1024) invalid("\"credits\" is too long.");
+  }
+  if (j.contains("artwork")) {
+    if (!j["artwork"].is_object()) invalid("\"artwork\" must be an object with poster and backdrop details.");
+    t.artwork = j["artwork"];
+  }
 
   if (t.kind == "movie") {
     t.video = source_file(folder, require_string(j, "video", ""), "Video file");
@@ -195,24 +208,24 @@ double probe_duration(const fs::path& video) {
   }
 }
 
-// True when the file already holds H.264 video and AAC (or no) audio, so it can be
-// remuxed without re-encoding.
-bool is_web_ready(const fs::path& video) {
-  const auto r = run_process({"ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name", "-of",
-                              "csv=p=0", video.string()},
-                             true);
-  if (r.exit_code != 0) throw std::runtime_error("ffprobe could not read " + video.string());
-  bool video_ok = false;
-  bool audio_ok = true;
-  std::istringstream lines(r.output);
-  std::string line;
-  while (std::getline(lines, line)) {
-    const bool is_video = line.find("video") != std::string::npos;
-    const bool is_audio = line.find("audio") != std::string::npos;
-    if (is_video && line.find("h264") != std::string::npos) video_ok = true;
-    if (is_audio && line.find("aac") == std::string::npos) audio_ok = false;
+
+struct StreamCodecs {
+  std::string video;  // first video stream
+  std::string audio;  // first audio stream ("" when none)
+};
+
+StreamCodecs stream_codecs(const fs::path& video) {
+  StreamCodecs c;
+  for (const char* sel : {"v:0", "a:0"}) {
+    const auto r = run_process({"ffprobe", "-v", "error", "-select_streams", sel, "-show_entries", "stream=codec_name",
+                                "-of", "default=noprint_wrappers=1:nokey=1", video.string()},
+                               true);
+    if (r.exit_code != 0) throw std::runtime_error("ffprobe could not read " + video.string());
+    auto name = r.output.substr(0, r.output.find('\n'));
+    (std::string(sel) == "v:0" ? c.video : c.audio) = name;
   }
-  return video_ok && audio_ok;
+  if (c.video.empty()) throw std::runtime_error("The file has no video stream: " + video.string());
+  return c;
 }
 
 struct VideoOutput {
@@ -230,12 +243,19 @@ VideoOutput process_video(const fs::path& media_root, const fs::path& dest_dir, 
     log::info("Preparing " + mp4.string());
     const fs::path tmp = dest_dir / "video.tmp.mp4";
     std::vector<std::string> args = {"-i", video.string(), "-map", "0:v:0", "-map", "0:a:0?"};
-    if (is_web_ready(video)) {
-      args.insert(args.end(), {"-c", "copy"});
+    const auto codecs = stream_codecs(video);
+    // Copy what browsers already play; re-encode only the stream that needs it. An H.264
+    // film with an MP3 track keeps its video bit for bit and gets an AAC track.
+    if (codecs.video == "h264") {
+      args.insert(args.end(), {"-c:v", "copy"});
     } else {
       args.insert(args.end(), {"-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
-                               "-force_key_frames", "expr:gte(t,n_forced*2)", "-c:a", "aac", "-b:a", "128k", "-ac",
-                               "2"});
+                               "-force_key_frames", "expr:gte(t,n_forced*2)"});
+    }
+    if (codecs.audio.empty() || codecs.audio == "aac") {
+      args.insert(args.end(), {"-c:a", "copy"});
+    } else {
+      args.insert(args.end(), {"-c:a", "aac", "-b:a", "160k", "-ac", "2"});
     }
     args.insert(args.end(), {"-movflags", "+faststart", tmp.string()});
     run_ffmpeg(args, "preparing " + video.filename().string());
@@ -321,10 +341,27 @@ ImportResult import_title(const Config& config, Database& db, const fs::path& fo
   }
 
   fs::create_directories(title_dir);
-  make_renditions(spec.poster, title_dir / "poster", kPosterWidths, std::size(kPosterWidths), 1.5,
-                  options.force_media);
-  make_renditions(spec.backdrop, title_dir / "backdrop", kBackdropWidths, std::size(kBackdropWidths), 9.0 / 16.0,
-                  options.force_media);
+  bool exists = false;
+  {
+    auto q = db.prepare("SELECT 1 FROM titles WHERE id = ?1;");
+    q.bind(1, spec.id);
+    exists = q.step();
+  }
+  // Artwork the owner locked in the Owner Panel is never overwritten by an import.
+  auto locked = [&](const char* kind) {
+    auto q = db.prepare("SELECT locked FROM artwork WHERE title_id = ?1 AND episode_id = '' AND kind = ?2;");
+    q.bind(1, spec.id).bind(2, kind);
+    return q.step() && q.int64(0) != 0;
+  };
+  const bool poster_locked = locked("poster");
+  const bool backdrop_locked = locked("backdrop");
+  if (!poster_locked) {
+    make_renditions(spec.poster, title_dir / "poster", kPosterWidths, std::size(kPosterWidths), 1.5, options.force_media);
+  }
+  if (!backdrop_locked) {
+    make_renditions(spec.backdrop, title_dir / "backdrop", kBackdropWidths, std::size(kBackdropWidths), 9.0 / 16.0,
+                    options.force_media);
+  }
 
   std::optional<VideoOutput> movie_media;
   std::vector<VideoOutput> episode_media;
@@ -349,6 +386,17 @@ ImportResult import_title(const Config& config, Database& db, const fs::path& fo
 
   const std::int64_t now = now_ms();
   Transaction tx(db);
+  const bool keep_metadata = exists && options.preserve_owner_edits;
+  if (keep_metadata) {
+    // Same ID, watch history and owner edits (name, synopsis, genres, focal point, status):
+    // only the media, runtime and credits are refreshed.
+    db.prepare("UPDATE titles SET runtime_seconds = ?2, credits = ?3, updated_at = ?4 WHERE id = ?1;")
+        .bind(1, spec.id)
+        .bind(2, movie_media ? std::optional<std::int64_t>(movie_media->runtime_seconds) : std::nullopt)
+        .bind(3, spec.credits)
+        .bind(4, now)
+        .run();
+  } else {
   db.prepare(
         "INSERT INTO titles (id, kind, name, synopsis, year, maturity_rating, runtime_seconds, featured, created_at,"
         " updated_at, published_at, backdrop_focus) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?9, COALESCE(?10, ''))"
@@ -371,13 +419,48 @@ ImportResult import_title(const Config& config, Database& db, const fs::path& fo
       .bind(9, now)
       .bind(10, spec.backdrop_focus)
       .run();
+  db.prepare("UPDATE titles SET credits = ?2 WHERE id = ?1;").bind(1, spec.id).bind(2, spec.credits).run();
+  }
+  // Artwork provenance: one row per placement, never touching a locked choice.
+  for (const char* kind : {"poster", "backdrop"}) {
+    const json info = spec.artwork.is_object() && spec.artwork.contains(kind) && spec.artwork[kind].is_object()
+                          ? spec.artwork[kind]
+                          : json::object();
+    const fs::path& file = std::string(kind) == "poster" ? spec.poster : spec.backdrop;
+    std::ifstream in(file, std::ios::binary);
+    const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    db.prepare(
+          "INSERT INTO artwork (title_id, episode_id, kind, status, provider, source_url, attribution, reuse_status,"
+          " content_hash, updated_at) VALUES (?1, '', ?2, 'owner', ?3, ?4, ?5, ?6, ?7, ?8)"
+          " ON CONFLICT (title_id, episode_id, kind) DO UPDATE SET status = 'owner', provider = excluded.provider,"
+          " source_url = excluded.source_url, attribution = excluded.attribution, reuse_status = excluded.reuse_status,"
+          " content_hash = excluded.content_hash, detail = '', updated_at = excluded.updated_at WHERE artwork.locked = 0;")
+        .bind(1, spec.id)
+        .bind(2, kind)
+        .bind(3, info.value("provider", std::string("Title folder import")))
+        .bind(4, info.value("sourceUrl", std::string()))
+        .bind(5, info.value("attribution", std::string()))
+        .bind(6, info.value("reuseStatus", std::string("owner_supplied")) == "licensed" ? "licensed" : "owner_supplied")
+        .bind(7, sha256_hex(bytes))
+        .bind(8, now)
+        .run();
+  }
+  if (!poster_locked || !backdrop_locked) {
+    db.prepare("UPDATE titles SET poster_mode = CASE WHEN ?2 THEN poster_mode ELSE 'library' END,"
+               " backdrop_mode = CASE WHEN ?3 THEN backdrop_mode ELSE 'library' END,"
+               " artwork_version = artwork_version + 1 WHERE id = ?1;")
+        .bind(1, spec.id)
+        .bind(2, poster_locked ? 1 : 0)
+        .bind(3, backdrop_locked ? 1 : 0)
+        .run();
+  }
   // Replace only what the importer owns. Owner Panel changes survive a re-import:
   // remote sources, uploaded captions, episodes added in the panel, publication status,
   // and artwork set in the panel.
-  db.prepare("DELETE FROM title_genres WHERE title_id = ?1;").bind(1, spec.id).run();
+  if (!keep_metadata) db.prepare("DELETE FROM title_genres WHERE title_id = ?1;").bind(1, spec.id).run();
   db.prepare("DELETE FROM media_sources WHERE title_id = ?1 AND origin = 'library';").bind(1, spec.id).run();
   db.prepare("DELETE FROM caption_tracks WHERE title_id = ?1 AND origin = 'library';").bind(1, spec.id).run();
-  for (const auto& g : spec.genres) {
+  for (const auto& g : keep_metadata ? std::vector<std::string>{} : spec.genres) {
     db.prepare("INSERT OR IGNORE INTO title_genres (title_id, genre) VALUES (?1, ?2);")
         .bind(1, spec.id)
         .bind(2, g)

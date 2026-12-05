@@ -3276,3 +3276,39 @@ html.intro-active #root * {
   from { opacity: 1; }
   to { opacity: 0; }
 }
+
+/* ---------- Film credits (title page; separate from the site footer) ---------- */
+.film-credits {
+  position: relative;
+  max-width: 1280px;
+  margin: 0 auto;
+  padding: var(--s6) var(--gutter) 0;
+  color: var(--text-muted);
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+}
+
+.film-credits__heading {
+  margin: 0 0 var(--s3);
+  color: var(--text);
+  font-size: var(--fs-lg, 1.25rem);
+  font-weight: 700;
+}
+
+.film-credits__lines {
+  margin: 0 0 var(--s3);
+  padding: 0;
+  list-style: none;
+  color: var(--text);
+}
+
+.film-credits__attribution,
+.film-credits__meta,
+.film-credits__note {
+  margin: 0 0 var(--s2);
+  overflow-wrap: anywhere;
+}
+
+.film-credits a {
+  color: var(--accent);
+}

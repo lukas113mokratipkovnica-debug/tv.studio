@@ -291,6 +291,18 @@ std::optional<json> catalog_title(Database& db, const std::string& id, bool incl
   if (!q.step()) return std::nullopt;
   json j = summary_from_row(db, q);
   j["status"] = q.text(10);
+  {
+    // Film credits and licence (from the title folder), shown apart from the site footer.
+    auto c = db.prepare("SELECT credits FROM titles WHERE id = ?1;");
+    c.bind(1, id);
+    j["credits"] = nullptr;
+    if (c.step() && !c.text(0).empty()) {
+      try {
+        j["credits"] = json::parse(c.text(0));
+      } catch (const std::exception&) {
+      }
+    }
+  }
   const std::int64_t version = q.int64(15);
   const json fallback_still = j["backdrop"];
   if (j["kind"] == "series") {

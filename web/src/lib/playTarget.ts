@@ -48,7 +48,7 @@ export function summaryTarget(title: TitleSummary): PlayTarget {
   if (at > 0 && entry) {
     return { label: 'Resume', detail: resumeDetail(entry.position, entry.duration), path: watchPath(title.id), kind: 'resume', position: at };
   }
-  return { label: 'Watch Movie', path: watchPath(title.id), kind: 'watch' };
+  return { label: 'Watch Now', path: watchPath(title.id), kind: 'watch' };
 }
 
 /** Detail-level target (title page) with episode awareness. */
@@ -60,7 +60,7 @@ export function detailTarget(title: TitleDetail): PlayTarget {
     if (at > 0 && entry) {
       return { label: 'Resume', detail: resumeDetail(entry.position, entry.duration), path: watchPath(title.id), kind: 'resume', position: at };
     }
-    return { label: 'Watch Movie', detail: title.runtimeMinutes ? formatRuntime(title.runtimeMinutes) : undefined, path: watchPath(title.id), kind: 'watch' };
+    return { label: 'Watch Now', detail: title.runtimeMinutes ? formatRuntime(title.runtimeMinutes) : undefined, path: watchPath(title.id), kind: 'watch' };
   }
 
   const episodes = (title.seasons ?? []).flatMap((s) => s.episodes);

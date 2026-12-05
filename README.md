@@ -69,7 +69,7 @@ is `/home/user/tv.studio` in the workspace.
    Claude runs `npm run dev`. Expected result: the log shows
    `MILF Studios API listening on http://127.0.0.1:8080` and
    `MILF Studios is starting at http://127.0.0.1:5173`, and
-   `curl -s http://127.0.0.1:5173/api/health` prints `{"schemaVersion":7,"status":"ok"}`.
+   `curl -s http://127.0.0.1:5173/api/health` prints `{"schemaVersion":8,"status":"ok"}`.
 
 4. **Play the first movie.** Type:
 
@@ -429,7 +429,7 @@ Passwords are never environment variables: you set them in the Shell (step 5).
    and tests the API, and renders the demo videos). In **Logs** you will see
    `First start: creating the database and importing the demo catalog (one time).`
    followed by the server starting. The deploy turns **Live** when `/api/health` answers
-   `{"schemaVersion":7,"status":"ok"}` (it only answers after the database migrations
+   `{"schemaVersion":8,"status":"ok"}` (it only answers after the database migrations
    have finished).
 5. **Create your owner credential privately.** Open the service's **Shell** tab and run:
 
@@ -454,12 +454,17 @@ Passwords are never environment variables: you set them in the Shell (step 5).
    `milf-studios-api artwork-check`. Expected: `TMDB: authenticated (HTTP 200)`. The
    token itself is never printed.
 
+9. **Add the first real film.** In the **Shell** tab run
+   `node /app/scripts/import-big-buck-bunny.mjs` (about 1 to 2 minutes; see section 5.5).
+   It ends with `Ready: … video.mp4 (251.4 MB, …)` and `Title page: /title/big-buck-bunny`. The film stays on
+   the disk across deploys and is never downloaded at startup.
+
 ### Check it on your iPhone
 
 1. Open the public URL in Safari. On the first visit the 10-second intro plays once
    (M, I, L, F, then STUDIOS), then the home page unlocks by itself. Refresh: it does not
    play again.
-2. Tap a film, tap **Watch Movie**, and check the video plays; tap a series and try
+2. Tap a film, tap **Watch Now**, and check the video plays; tap a series and try
    **Play S1:E1**.
 3. Scroll down: shelves settle into focus as they arrive near the bottom of the screen,
    and the floating header slides away; scroll up a little and it returns. Tap the
@@ -600,7 +605,7 @@ cp /opt/milf-studios/deploy/systemd/milf-studios-api.service /etc/systemd/system
 systemctl daemon-reload
 systemctl enable --now milf-studios-api
 systemctl status milf-studios-api --no-pager    # shows "active (running)"
-curl -s http://127.0.0.1:8080/api/health         # {"schemaVersion":7,"status":"ok"}
+curl -s http://127.0.0.1:8080/api/health         # {"schemaVersion":8,"status":"ok"}
 ```
 
 ### 4.5 nginx and HTTPS
@@ -620,7 +625,7 @@ it automatically (`systemctl list-timers | grep certbot` shows the renewal timer
 
 ```bash
 curl -s https://tv.milf-studios.com/api/health
-# {"schemaVersion":7,"status":"ok"}
+# {"schemaVersion":8,"status":"ok"}
 curl -sI http://tv.milf-studios.com | head -n 1
 # HTTP/1.1 301 Moved Permanently (redirect to HTTPS)
 curl -s -o /dev/null -w '%{http_code} %{content_type}\n' -H 'Range: bytes=0-99' https://tv.milf-studios.com/media/library/<a-title-id>/video.mp4
@@ -737,6 +742,60 @@ from the video automatically unless you add `"still": "s01e03.jpg"`.
 In production, put the folder in `/var/lib/milf-studios/imports/` (owned by `milf`) and
 run `sudo -u milf /opt/milf-studios/server/build/milf-studios-api import /var/lib/milf-studios/imports/my-first-movie`.
 nginx serves the new files immediately; no restart is needed.
+
+### 5.5 Big Buck Bunny (the first verified film)
+
+*Big Buck Bunny* (Blender Foundation, 2008) is the first real, publicly playable film.
+It is licensed under Creative Commons Attribution 3.0
+(https://creativecommons.org/licenses/by/3.0/; terms at https://peach.blender.org/about/);
+the attribution "(c) copyright 2008, Blender Foundation / www.bigbuckbunny.org" and
+the film credits are shown on its title page, separately from the site footer.
+
+**One command does the whole import** (download, verify, import, publish):
+
+| Where | Command |
+|---|---|
+| This repository (local or Claude Code) | `npm run import:big-buck-bunny` (same as `node scripts/import-big-buck-bunny.mjs`) |
+| Render: your service → **Shell** tab | `node /app/scripts/import-big-buck-bunny.mjs` |
+| Your own server (section 4) | `sudo -u milf node /opt/milf-studios/scripts/import-big-buck-bunny.mjs` |
+
+What it does:
+
+1. Downloads `bbb_sunflower_1080p_30fps_normal.mp4.zip` from download.blender.org
+   (the official link on https://peach.blender.org/download/) and the official press kit
+   (for the poster) into a temporary staging folder next to the database, resuming an
+   interrupted download.
+2. Checks each file's exact size and SHA-256 against the values pinned in the script,
+   extracts the film with a CRC check, and checks it with ffprobe: H.264 1920 × 1080,
+   audio present, 634.6 seconds.
+3. Imports it with `milf-studios-api import --preserve-owner-edits`. The H.264 video is
+   copied unchanged; the source audio (MP3 and AC-3) becomes AAC stereo, so every
+   browser plays the MP4 with byte-range streaming. The new video is written under a
+   temporary name and swapped in only when it is complete, so a failed or interrupted
+   import leaves the previous working copy playing.
+4. Writes `MEDIA_ROOT/library/big-buck-bunny/source.json` (source URL, license URL,
+   attribution, checksums) and removes the staging folder.
+
+Running it again is safe: it prints `Already imported and verified` and downloads
+nothing. `--force` re-imports; there is still one title and one video file. If the
+title already exists, its ID, viewing history and owner edits (name, synopsis, genres,
+artwork chosen or locked in the Owner Panel) are kept. The poster is the official press
+kit poster (sponsor logos cropped off); the backdrop is a frame from the film at 2:04.
+
+**Disk space:** about 252 MB stays on the disk (video 251.4 MB plus poster and backdrop
+sizes). During the import about 900 MB must be free for the temporary files; the script
+checks this first and stops with a message if there is not enough. Render's 10 GB disk
+is ample.
+
+**It is not part of startup.** Deploys and restarts never download the film; it lives
+on the persistent disk (`/var/data/media` on Render), never in Git or the Docker image.
+
+**Confirm it survives a restart (Render):** click **Manual Deploy → Deploy latest
+commit** (or **Restart service**). When the deploy is Live, open the Shell and run
+`node /app/scripts/import-big-buck-bunny.mjs` again: it must answer
+`Already imported and verified` within a second, without downloading. Then open
+`https://<your service>.onrender.com/title/big-buck-bunny`, click **Watch Now**, and
+check the time advances.
 
 ---
 
@@ -931,6 +990,7 @@ Commands: `milf-studios-api artwork-refresh [--title <id>] [--force]` and
 | `./server/build/milf-studios-api revoke-sessions --role moderator\|owner\|all` | End sessions without changing passwords |
 | `./server/build/milf-studios-api disable-access --role moderator\|owner` | Remove a role's password and end its sessions |
 | `./server/build/milf-studios-api import FOLDER` | Import a title |
+| `npm run import:big-buck-bunny` | Download, verify and import *Big Buck Bunny* (section 5.5; repeatable) |
 | `./server/build/milf-studios-api config` | Show the resolved settings |
 
 ### Security summary

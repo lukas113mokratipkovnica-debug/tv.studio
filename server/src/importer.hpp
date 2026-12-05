@@ -11,6 +11,9 @@ namespace milf {
 struct ImportOptions {
   bool skip_existing = false;  // Leave titles that are already in the catalog untouched.
   bool force_media = false;    // Rebuild media files even when they are up to date.
+  // When the title already exists, keep its name, synopsis, year, rating, genres, focal
+  // point and status (owner edits) and refresh only media, runtime, credits and artwork.
+  bool preserve_owner_edits = false;
 };
 
 struct ImportResult {

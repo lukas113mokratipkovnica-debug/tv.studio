@@ -74,6 +74,7 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
 COPY --from=web /usr/local/bin/node /usr/local/bin/node
 COPY --from=web /src/node_modules/playwright-core ./node_modules/playwright-core
 COPY scripts/cinejoy-collect.mjs ./scripts/cinejoy-collect.mjs
+COPY scripts/import-big-buck-bunny.mjs ./scripts/import-big-buck-bunny.mjs
 RUN if [ "$CINEJOY_COLLECTOR" = "true" ]; then \
       node node_modules/playwright-core/cli.js install --with-deps --only-shell --no-progress chromium \
       || echo "WARNING: the CineJoy collector browser could not be installed; daily checks will report it."; \

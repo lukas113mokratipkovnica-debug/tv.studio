@@ -49,7 +49,7 @@ Commands:
                                 Remove a role's password and end its sessions.
   access-status                 Show which roles are set up and their session
                                 counts (never shows passwords or hashes).
-  import <folder> [--skip-existing] [--force-media]
+  import <folder> [--skip-existing] [--force-media] [--preserve-owner-edits]
                                 Import a title folder that contains title.json.
   sync-status                   Show the daily catalog check: schedule, source,
                                 last runs and items needing attention.
@@ -415,6 +415,7 @@ int main(int argc, char** argv) {
       milf::ImportOptions options;
       options.skip_existing = has_flag(args, "--skip-existing");
       options.force_media = has_flag(args, "--force-media");
+      options.preserve_owner_edits = has_flag(args, "--preserve-owner-edits");
       std::filesystem::create_directories(config.media_root);
       auto db = open_database(config);
       const auto result = milf::import_title(config, *db, args[1], options);

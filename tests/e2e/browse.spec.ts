@@ -10,7 +10,7 @@ test.describe('Browsing', () => {
     const hero = page.getByTestId('hero');
     await expect(hero.getByRole('heading', { level: 1 })).toHaveText('The Glass Harbor');
     await expect(hero.getByText(/abandoned harbor/)).toBeVisible();
-    await expect(page.getByTestId('watch-now')).toHaveText(/Watch Movie/);
+    await expect(page.getByTestId('watch-now')).toHaveText(/Watch Now/);
     await expect(page.getByTestId('browse-path')).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Films', exact: true })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Series', exact: true })).toBeVisible();
@@ -135,7 +135,7 @@ test.describe('Browsing', () => {
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Results for “orchard”');
     await page.getByTestId('results').getByTestId('poster-card').first().click();
     await expect(page).toHaveURL(/\/title\/midnight-orchard$/);
-    await expect(page.getByTestId('play-button')).toHaveText(/Watch Movie/);
+    await expect(page.getByTestId('play-button')).toHaveText(/Watch Now/);
     await page.getByTestId('play-button').click();
     await expect(page).toHaveURL(/\/watch\/midnight-orchard$/);
     const first = await waitForPlayback(page, 1);

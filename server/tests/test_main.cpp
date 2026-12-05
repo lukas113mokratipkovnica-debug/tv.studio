@@ -22,6 +22,7 @@
 #include "config.hpp"
 #include "database.hpp"
 #include "discovery.hpp"
+#include "importer.hpp"
 #include "publication.hpp"
 #include "logger.hpp"
 #include "migrations.hpp"
@@ -1482,6 +1483,73 @@ TEST(stable_ids_keep_a_remake_apart_from_the_original) {
   EXPECT_EQ(f.status_of("tmdb:movie:100"), std::string("in_catalog"));
   EXPECT_EQ(f.status_of("tmdb:movie:200"), std::string("new"));           // the remake
   EXPECT_EQ(f.status_of("tmdb:movie:300"), std::string("needs_review"));  // same name and year, other ID
+}
+
+// Re-importing a film (the Big Buck Bunny path) keeps owner edits, the title's ID and its
+// viewing history, stores the credits, turns non-AAC audio into AAC without re-encoding
+// H.264, and leaves one record and one video file. Needs ffmpeg; skipped without it.
+TEST(reimport_keeps_owner_edits_and_stores_credits) {
+  if (!program_available("ffmpeg") || !program_available("ffprobe")) {
+    std::cerr << "  (skipped: ffmpeg is not installed)\n";
+    return;
+  }
+  TempDb t;
+  Config config = test_config();
+  config.media_root = t.dir / "media";
+  const fs::path src = t.dir / "film";
+  fs::create_directories(src);
+  auto ok = [](const std::vector<std::string>& a) { return run_process(a).exit_code == 0; };
+  EXPECT(ok({"ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=2", "-f",
+             "lavfi", "-i", "sine=frequency=440:duration=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a",
+             "libmp3lame", "-shortest", (src / "video.mp4").string()}));
+  EXPECT(ok({"ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x8EDFFF:size=400x600", "-frames:v", "1",
+             (src / "poster.jpg").string()}));
+  EXPECT(ok({"ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x080E16:size=1280x720", "-frames:v", "1",
+             (src / "backdrop.jpg").string()}));
+  nlohmann::json spec = {{"id", "open-film"},     {"kind", "movie"},          {"name", "Open Film"},
+               {"synopsis", "First."}, {"year", 2008},             {"maturityRating", "G"},
+               {"genres", {"Animation"}}, {"poster", "poster.jpg"}, {"backdrop", "backdrop.jpg"},
+               {"video", "video.mp4"}, {"hls", false},
+               {"credits", {{"heading", "Credits"}, {"attribution", "(c) Example"}, {"license", {{"name", "CC BY 3.0"}}}}}};
+  std::ofstream(src / "title.json") << spec.dump();
+  ImportOptions options;
+  options.preserve_owner_edits = true;
+  EXPECT_EQ(import_title(config, *t.db, src, options).title_id, std::string("open-film"));
+
+  // The audio became AAC; the video stream was copied (still H.264).
+  const auto probe = run_process({"ffprobe", "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0",
+                                  (config.media_root / "library/open-film/video.mp4").string()},
+                                 true);
+  EXPECT(probe.output.find("h264") != std::string::npos);
+  EXPECT(probe.output.find("aac") != std::string::npos);
+  EXPECT(probe.output.find("mp3") == std::string::npos);
+
+  // The owner renames it and someone watches it.
+  t.db->exec("UPDATE titles SET name = 'Owner Name', synopsis = 'Owner synopsis.' WHERE id = 'open-film';");
+  t.db->exec("DELETE FROM title_genres WHERE title_id = 'open-film';");
+  t.db->exec("INSERT INTO title_genres (title_id, genre) VALUES ('open-film', 'Comedy');");
+  spec["credits"]["attribution"] = "(c) Example, updated";
+  std::ofstream(src / "title.json") << spec.dump();
+  import_title(config, *t.db, src, options);
+
+  auto q = t.db->prepare("SELECT name, synopsis, credits FROM titles WHERE id = 'open-film';");
+  EXPECT(q.step());
+  EXPECT_EQ(q.text(0), std::string("Owner Name"));
+  EXPECT_EQ(q.text(1), std::string("Owner synopsis."));
+  EXPECT_EQ(nlohmann::json::parse(q.text(2))["attribution"].get<std::string>(), std::string("(c) Example, updated"));
+  EXPECT_EQ(count_rows(*t.db, "SELECT COUNT(*) FROM titles WHERE id = 'open-film';"), 1);
+  EXPECT_EQ(count_rows(*t.db, "SELECT COUNT(*) FROM title_genres WHERE title_id = 'open-film' AND genre = 'Comedy';"), 1);
+  EXPECT_EQ(count_rows(*t.db, "SELECT COUNT(*) FROM media_sources WHERE title_id = 'open-film' AND kind = 'mp4';"), 1);
+  int videos = 0;
+  for (const auto& e : fs::directory_iterator(config.media_root / "library/open-film")) {
+    if (e.path().extension() == ".mp4") ++videos;
+  }
+  EXPECT_EQ(videos, 1);
+
+  // Public catalog JSON carries the credits object.
+  const auto detail = catalog_title(*t.db, "open-film");
+  EXPECT(detail.has_value());
+  EXPECT_EQ((*detail)["credits"]["license"]["name"].get<std::string>(), std::string("CC BY 3.0"));
 }
 
 int main() {

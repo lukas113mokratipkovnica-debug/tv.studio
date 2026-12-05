@@ -23,6 +23,7 @@
     "access:moderator": "./server/build/milf-studios-api set-moderator-password",
     "access:status": "./server/build/milf-studios-api access-status",
     "import": "./server/build/milf-studios-api import",
+    "import:big-buck-bunny": "node scripts/import-big-buck-bunny.mjs",
     "migrate": "./server/build/milf-studios-api migrate",
     "screenshot": "node scripts/screenshot.mjs"
   },

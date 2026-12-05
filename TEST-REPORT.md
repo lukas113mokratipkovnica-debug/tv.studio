@@ -5,6 +5,66 @@ the Claude Code cloud workspace (Linux, Chromium 1.63 build) against **isolated 
 instances**: a temporary database and media folder under `var/test/`, and random owner and
 moderator passwords that exist only in the test process's memory.
 
+## Big Buck Bunny: first verified, publicly playable film (2026-12-05)
+
+**Environment:** Claude Code cloud workspace (Linux). The development database
+(`var/data/milf-studios.sqlite3`, migrated to schema 8; backup taken first) and media
+folder `var/media/`, served by the **production build** (`milf-studios-api serve` with
+`WEB_ROOT=dist`, port 18557, same server code that runs on Render). Browser: Playwright
+**Chromium** headless. **Not** a live site: Render has not been deployed from this commit.
+
+**This is real playback of the real film**, not a fixture or demo clip. (The unit test and
+the Playwright suite still use generated fixtures and the demo catalog; those are listed
+separately below.)
+
+### Source and license
+| | |
+|---|---|
+| Download page | https://peach.blender.org/download/ |
+| File | https://download.blender.org/demo/movies/BBB/bbb_sunflower_1080p_30fps_normal.mp4.zip (275,524,128 bytes, SHA-256 `e320fef3…7e62b362`) |
+| Film inside | `bbb_sunflower_1080p_30fps_normal.mp4`, 276,134,947 bytes, SHA-256 `ae510058…7f97658` |
+| Source streams | H.264 High 1920 × 1080, 30 fps; MP3 stereo + AC-3 5.1; 634.6 s |
+| License | Creative Commons Attribution 3.0 (verified on https://peach.blender.org/about/) |
+| Attribution | (c) copyright 2008, Blender Foundation / www.bigbuckbunny.org |
+| Poster | official press kit `poster_big.jpg` (sponsor logos cropped off) |
+| Backdrop | frame from the film at 2:04 |
+
+### Import
+| Check | Result |
+|---|---|
+| Output | `video.mp4`, **251,424,967 bytes (251.4 MB)**: H.264 copied unchanged, AAC stereo 48 kHz, 634.6 s (10:35), faststart |
+| Disk used | about 252 MB (video + 8 image sizes); about 900 MB free needed during the import |
+| First import | 18 s after download |
+| Second run | "Already imported and verified", 0.2 s, nothing downloaded |
+| `--force` run | still 1 title row, 1 `mp4` source, 1 video file |
+| Killed during the video write | previous `video.mp4` unchanged (same SHA-256); next run cleans the temp file |
+| Catalog | published, runtime 635 s, G; first in Recently Added and Movies; search "Big Buck Bunny" → 1 result |
+| Byte ranges | HEAD: `Accept-Ranges: bytes`; ranged GET → 206 with correct `Content-Range` |
+
+### Viewing journey (real playback)
+| Step | Desktop 1440 × 900 | iPhone 13 **emulation** (Chromium) |
+|---|---|---|
+| Header search "Big Buck Bunny" | 1 result | 1 result |
+| Title page `/title/big-buck-bunny` | "Film · 2008 · 11 min · G", poster and hero loaded, credits with CC BY 3.0 link, footer last line unchanged | same |
+| Watch Now | `/watch/big-buck-bunny`; 1920 × 1080, duration 634.6 s, time advances | same |
+| Audio | decoded bytes > 0, not muted | same |
+| Seek to the middle (317 s) | plays on | plays on |
+| Reload | resumes at 325.5 s ("Resumed at 5:25") | resumes at 325.5 s |
+| Seek near the end (622 s) | reaches 634.2 s of 634.6 s | reaches 634.2 s of 634.6 s |
+| Controls | 44 × 44 px play, fullscreen, back | 44 × 44 px; seek bar 350 × 28 px |
+| Video requests | 8, all 206 (range) | 8, all 206 (range) |
+
+**WebKit was not run**: its browser is not installed in this workspace, and no physical
+iPhone was used. The mobile row is Chromium with iPhone 13 emulation (viewport, touch, user
+agent). Check Safari on a real iPhone after the Render deploy (README, "Check it on your
+iPhone").
+
+### Automated tests (fixtures, not the real film)
+- `reimport_keeps_owner_edits_and_stores_credits` (C++): a generated 2 s H.264 + MP3 clip;
+  checks AAC conversion, H.264 copy, owner edits kept, credits stored and returned, one
+  record and one file. A mutation (owner edits not preserved) makes it fail.
+- `tests/e2e/browse.spec.ts`: the button label is now **Watch Now**.
+
 ## TMDB artwork and broken-poster diagnosis (2026-12-05)
 
 **Environment:** Claude Code cloud workspace, development database only

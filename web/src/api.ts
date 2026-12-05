@@ -62,7 +62,19 @@ export interface Episode {
   still: Artwork | null;
 }
 
+export interface FilmCredits {
+  heading?: string;
+  lines?: string[];
+  attribution?: string;
+  license?: { name: string; url: string };
+  licenseInfoUrl?: string;
+  source?: { name?: string; page?: string; url?: string; file?: string; bytes?: number; sha256?: string };
+  notes?: string[];
+}
+
 export interface TitleDetail extends TitleSummary {
+  /** The film's own credits and licence (not the site's footer credits). */
+  credits?: FilmCredits | null;
   status?: 'published' | 'draft';
   available?: boolean;
   seasons?: { season: number; episodes: Episode[] }[];
