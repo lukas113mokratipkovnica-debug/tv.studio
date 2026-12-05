@@ -1,9 +1,16 @@
 # Render Blueprint for MILF Studios: one Docker web service with a persistent disk.
-# Render builds the Dockerfile, sets PORT, and terminates HTTPS in front of the service.
-# The disk keeps the database and media across deploys (a service with a disk runs as a
-# single instance). Nothing here is secret: private access stays disabled until the owner
-# runs `milf-studios-api set-owner-password` in the service's Shell (README, "Private
-# Access Setup").
+# Render builds the Dockerfile from the connected GitHub branch, sets PORT, and terminates
+# HTTPS in front of the service. Nothing here is secret, and the Blueprint asks for no
+# values: the site uses Render's own address (RENDER_EXTERNAL_URL) until APP_PUBLIC_URL
+# is set for a custom domain. Private access stays disabled until the owner runs
+# `milf-studios-api set-owner-password` in the service's Shell (README, "Deploy from
+# GitHub to Render").
+#
+# COST: this is not free. A persistent disk requires a paid instance type:
+#   - plan "starter" web service (billed monthly by Render), and
+#   - a 10 GB disk (billed per GB per month).
+# Check render.com/pricing before you click "Deploy Blueprint". The disk keeps the
+# database and media across deploys; a service with a disk runs as a single instance.
 services:
   - type: web
     name: milf-studios
@@ -18,14 +25,12 @@ services:
       mountPath: /var/data
       sizeGB: 10
     envVars:
-      # The address visitors use. Private Access sign-in only accepts this origin. Use the
-      # onrender.com address until the custom domain is connected, then change it.
-      - key: APP_PUBLIC_URL
-        sync: false
-      # Optional: space-separated HTTPS origins of a CDN that hosts owner-supplied video
-      # (for example https://cdn.example.com). Leave empty to allow local media only.
-      - key: MEDIA_ALLOWED_ORIGINS
-        sync: false
+      # Add later in the dashboard (Environment), not needed for the first deploy:
+      #   APP_PUBLIC_URL=https://tv.milf-studios.com   once the custom domain is connected
+      #   MEDIA_ALLOWED_ORIGINS=https://cdn.example.com only for video hosted elsewhere
+      # A fresh, empty disk is filled once with the playable demo catalog.
+      - key: SEED_DEMO_CONTENT
+        value: "true"
       - key: APP_ENV
         value: production
       - key: TRUST_PROXY

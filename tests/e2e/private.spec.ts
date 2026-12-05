@@ -20,9 +20,10 @@ test.describe('Hidden entrance (desktop mouse and keyboard)', () => {
     await expect(page.getByTestId('wordmark')).toHaveText('MILF Studios');
     const result = await page.evaluate(() => {
       const mark = document.querySelector('[data-testid=wordmark]') as HTMLElement;
-      const plain = document.createElement('span');
-      plain.className = 'wordmark';
-      plain.textContent = 'MILF Studios';
+      // The same wordmark with M, I, L and F as one uninterrupted text run.
+      const plain = mark.cloneNode(true) as HTMLElement;
+      plain.querySelector('[data-testid=wordmark-mil]')!.textContent = 'MILF';
+      plain.querySelector('[data-testid=wordmark-f]')!.remove();
       plain.style.position = 'absolute';
       plain.style.visibility = 'hidden';
       mark.parentElement!.appendChild(plain);

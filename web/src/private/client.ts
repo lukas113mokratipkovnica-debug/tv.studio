@@ -1,7 +1,7 @@
 // Private Access client: owner and moderator endpoints. This module is only loaded by the
 // Private Access dialog and the panels, so none of it is part of the public home bundle.
 // The CSRF token lives in memory only; nothing here touches browser storage.
-import { ApiError, query, request, type Artwork, type Episode } from '../api';
+import { ApiError, query, request, type Artwork, type Episode, type PlaybackInfo } from '../api';
 
 export type Role = 'owner' | 'moderator';
 
@@ -137,6 +137,9 @@ export interface OwnerCaption {
 export interface OwnerEpisode extends Episode {
   sources: OwnerSource[];
   captions: OwnerCaption[];
+  status?: 'published' | 'draft';
+  origin?: 'library' | 'owner' | 'discovery';
+  readiness?: Readiness;
 }
 
 export interface OwnerTitle {
@@ -156,6 +159,9 @@ export interface OwnerTitle {
   sources?: OwnerSource[];
   captions?: OwnerCaption[];
   seasons?: { season: number; episodes: OwnerEpisode[] }[];
+  origin?: 'library' | 'owner' | 'discovery';
+  /** Publication checks; gated for titles that came from catalog discovery. */
+  readiness?: Readiness;
 }
 
 export interface DeletePreview {
@@ -167,6 +173,124 @@ export interface DeletePreview {
   captions: number;
   playbackSessions: number;
   mediaFolder: string;
+}
+
+
+// ---- Catalog Sync ------------------------------------------------------------------------
+
+export interface SyncRun {
+  id: number;
+  trigger: 'schedule' | 'manual' | 'csv' | 'console';
+  channel: 'feed' | 'csv' | 'none';
+  startedAt: number;
+  finishedAt: number | null;
+  status: 'running' | 'baseline' | 'succeeded' | 'failed' | 'interrupted' | 'skipped';
+  errorCode: string;
+  errorMessage: string;
+  attempts: number;
+  itemsSeen: number;
+  newMovies: number;
+  newSeries: number;
+  newEpisodes: number;
+  duplicatesSkipped: number;
+  needsReview: number;
+  unchanged: number;
+  triggeredBy: string;
+  skippedRows?: string[];
+  invalidRows?: number;
+}
+
+export interface SyncHealth {
+  cinejoy: { name: string; status: string; label: string; checkedOn: string; summary: string; fields: string; alternative: string };
+  source: { configured: boolean; kind: 'none' | 'partner_feed'; label: string; feedUrl?: string; tokenConfigured?: boolean };
+  schedule: {
+    enabled: boolean;
+    paused: boolean;
+    time: string;
+    timeZone: string;
+    runnerActive: boolean;
+    nextRunAt: number | null;
+    state: 'active' | 'paused' | 'disabled' | 'configured';
+  };
+  baselineAt: number | null;
+  lastSuccessAt: number | null;
+  running: boolean;
+  lastRun: SyncRun | null;
+  lastSuccessfulRun: SyncRun | null;
+  pending: {
+    newMovies: number;
+    newSeries: number;
+    newEpisodes: number;
+    needsReview: number;
+    openFlags: number;
+    drafts: number;
+    duplicates: number;
+    total: number;
+    needsAttention: number;
+  };
+  recentRuns: SyncRun[];
+}
+
+export type SyncItemStatus =
+  | 'baseline'
+  | 'new'
+  | 'needs_review'
+  | 'duplicate'
+  | 'in_catalog'
+  | 'matched'
+  | 'drafted'
+  | 'published'
+  | 'dismissed';
+
+export interface SyncItem {
+  id: number;
+  kind: 'movie' | 'series' | 'episode';
+  title: string;
+  year: number | null;
+  seriesTitle: string;
+  season: number | null;
+  episode: number | null;
+  episodeTitle: string;
+  releaseDate: string;
+  firstSeenAt: number;
+  lastSeenAt: number;
+  status: SyncItemStatus;
+  reviewReason: string;
+  flagCount: number;
+  // Owner only:
+  channel?: 'feed' | 'csv';
+  sourceUrl?: string;
+  duplicateOf?: number | null;
+  matchedTitleId?: string | null;
+  matchedEpisodeId?: string | null;
+  draftTitleId?: string | null;
+  draftEpisodeId?: string | null;
+  editedFields?: string[];
+  ownerNote?: string;
+}
+
+export interface Readiness {
+  gated: boolean;
+  hasSource: boolean;
+  rightsConfirmed: boolean;
+  rightsNote: string;
+  rightsConfirmedAt: number | null;
+  playbackChecked: boolean;
+  playbackCheckedAt: number | null;
+  ready: boolean;
+  missing: string[];
+}
+
+export interface SyncItemDetail extends SyncItem {
+  suggestions: { id: string; kind: 'movie' | 'series'; name: string; year: number | null; status: string }[];
+  flags: { id: number; role: string; auditId: string; note: string; createdAt: number; resolvedAt: number | null }[];
+  readiness?: Readiness;
+  seriesReadiness?: Readiness;
+  seriesStatus?: 'published' | 'draft' | null;
+}
+
+export interface SyncRunResult {
+  run: SyncRun;
 }
 
 /** Raised (and broadcast) when the server no longer accepts this tab's session. */
@@ -267,4 +391,28 @@ export const privateApi = {
     }),
   setArtwork: (titleId: string, kind: 'poster' | 'backdrop', mode: 'remote' | 'none', url?: string) =>
     call<OwnerTitle>(`/api/owner/titles/${id(titleId)}/artwork/${kind}`, json('PUT', { mode, url })),
+
+  syncHealth: () => call<SyncHealth>('/api/ops/sync'),
+  syncItems: (status: string, q = '') => call<{ items: SyncItem[]; total: number }>(`/api/ops/sync/items${query({ status, q })}`),
+  flagSyncItem: (itemId: number, note: string) => call<unknown>(`/api/ops/sync/items/${itemId}/flag`, json('POST', { note })),
+  syncSettings: (body: { feedUrl?: string; feedLabel?: string; schedulePaused?: boolean }) =>
+    call<SyncHealth>('/api/owner/sync/settings', json('PATCH', body)),
+  syncRun: () => call<SyncRunResult>('/api/owner/sync/run', json('POST', {})),
+  syncImport: (file: Blob) =>
+    call<SyncRunResult>('/api/owner/sync/import', { method: 'POST', headers: { 'Content-Type': 'text/csv' }, body: file }),
+  syncItem: (itemId: number) => call<SyncItemDetail>(`/api/owner/sync/items/${itemId}`),
+  updateSyncItem: (itemId: number, body: Record<string, unknown>) =>
+    call<SyncItemDetail>(`/api/owner/sync/items/${itemId}`, json('PATCH', body)),
+  matchSyncItem: (itemId: number, titleId: string, episodeId?: string) =>
+    call<SyncItemDetail>(`/api/owner/sync/items/${itemId}/match`, json('POST', { titleId, episodeId })),
+  draftSyncItem: (itemId: number, body: { titleId?: string } = {}) =>
+    call<SyncItemDetail>(`/api/owner/sync/items/${itemId}/draft`, json('POST', body)),
+  publishSyncItem: (itemId: number) => call<SyncItemDetail>(`/api/owner/sync/items/${itemId}/publish`, json('POST', {})),
+  resolveSyncFlag: (flagId: number) => call<SyncItemDetail>(`/api/owner/sync/flags/${flagId}/resolve`, json('POST', {})),
+  confirmRights: (body: { titleId: string; episodeId?: string; confirmed: boolean; note: string; includeSeries?: boolean }) =>
+    call<{ readiness: Readiness }>('/api/owner/publication/rights', json('POST', body)),
+  playbackCheck: (body: { titleId: string; episodeId?: string; sourceId: number }) =>
+    call<{ readiness: Readiness }>('/api/owner/publication/playback-check', json('POST', body)),
+  preview: (titleId: string, episodeId?: string) =>
+    call<PlaybackInfo>(`/api/owner/preview/${id(titleId)}${query({ episode: episodeId })}`),
 };

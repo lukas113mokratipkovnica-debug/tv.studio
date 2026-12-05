@@ -839,3 +839,77 @@
   color: var(--text-muted);
   font-weight: 650;
 }
+
+/* ---- Catalog Sync ------------------------------------------------------------ */
+.facts--grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px 20px;
+}
+
+.callout {
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-left: 3px solid var(--text-muted, rgba(239, 248, 255, 0.6));
+  border-radius: 3px;
+  background: rgba(239, 248, 255, 0.04);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+
+.warn-text {
+  color: #ffcf8a;
+}
+
+.checklist {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 14px;
+  padding: 0;
+  list-style: none;
+  font-size: var(--fs-sm);
+}
+
+.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: rgba(239, 248, 255, 0.62);
+}
+
+.check.is-ok {
+  color: var(--text);
+}
+
+.check.is-ok svg {
+  color: var(--accent);
+}
+
+.check-field {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 8px 0;
+  font-size: var(--fs-sm);
+}
+
+.check-field input {
+  margin-top: 3px;
+  accent-color: var(--accent);
+}
+
+.preview-check {
+  display: grid;
+  gap: 10px;
+  max-width: 480px;
+  margin: 12px 0;
+}
+
+.preview-check__video {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #000;
+  border-radius: 3px;
+  object-fit: contain;
+}

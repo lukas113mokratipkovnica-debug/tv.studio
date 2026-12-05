@@ -1,0 +1,411 @@
+/* Intro scene (first visit only; loaded with the intro chunk).
+   Every delay below is an absolute time on the 10-second timeline:
+     0.00-0.60  quiet glass          0.60-4.30  M, I, L, F thrown
+     4.30-5.80  F settles, STUDIOS   5.80-8.40  hold, one reflection
+     8.40-10.0  wordmark fades, glass clears (the glass fade lives in styles.css)
+   Only transform, opacity and a short motion blur are animated. */
+
+.intro-scene {
+  --cap: min(23vw, 25vh, 188px);
+  --gap: calc(var(--cap) * 0.3);
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  animation: intro-scene-out 1000ms cubic-bezier(0.4, 0, 0.6, 1) 8400ms both;
+}
+
+.intro-scene__word {
+  display: grid;
+  justify-items: stretch;
+  row-gap: calc(var(--cap) * 0.26);
+  /* Optical centre sits a little above the middle of the screen. */
+  margin-top: calc(var(--cap) * -0.18);
+}
+
+.intro-scene__milf {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--gap);
+}
+
+/* ---- One letter: contact shadow (on the glass), glass glint, metal body ------- */
+.intro-letter {
+  position: relative;
+  height: calc(var(--cap) * 1.04);
+  width: calc(var(--cap) * 1.04 * var(--w));
+  /* One camera for all four letters: each letter gets the same perspective, with its
+     origin moved to the shared vanishing point (set in scene.ts from the layout). */
+  perspective: calc(var(--cap) * 6);
+  perspective-origin: var(--vx, 50%) var(--vy, 50%);
+}
+
+.intro-letter__body,
+.intro-letter__shadow,
+.intro-letter__art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.intro-letter__body {
+  transform-origin: 50% 55%;
+  will-change: transform, opacity, filter;
+  backface-visibility: hidden;
+}
+
+.intro-letter__shadow {
+  filter: blur(calc(var(--cap) * 0.035));
+  transform: translate(calc(var(--cap) * 0.025), calc(var(--cap) * 0.045));
+  opacity: 0.72;
+}
+
+.intro-letter__shine {
+  transform-box: view-box;
+}
+
+.intro-letter__glint {
+  position: absolute;
+  top: -35%;
+  bottom: -35%;
+  left: -120%;
+  right: -120%;
+  pointer-events: none;
+  background:
+    radial-gradient(closest-side, rgba(142, 223, 255, 0.1), transparent 70%),
+    linear-gradient(
+      104deg,
+      transparent 34%,
+      rgba(194, 239, 255, 0.05) 43%,
+      rgba(222, 246, 255, 0.24) 50%,
+      rgba(194, 239, 255, 0.05) 57%,
+      transparent 66%
+    );
+  /* Localized: the streak fades out above, below and to the sides of the letter. */
+  -webkit-mask-image: radial-gradient(closest-side, #000 35%, transparent 100%);
+  mask-image: radial-gradient(closest-side, #000 35%, transparent 100%);
+  mix-blend-mode: screen;
+  opacity: 0;
+}
+
+/* ---- Throws ------------------------------------------------------------------- */
+/* Each throw: start far in front of the glass (close to the viewer, oversized, tilted,
+   blurred), fly away from the viewer, strike at translateZ(0), recoil, settle. */
+
+.intro-scene:not(.intro-scene--still) .intro-letter--m .intro-letter__body {
+  animation: intro-throw-m 1250ms linear 600ms both;
+}
+.intro-scene:not(.intro-scene--still) .intro-letter--i .intro-letter__body {
+  animation: intro-throw-i 800ms linear 1650ms both;
+}
+.intro-scene:not(.intro-scene--still) .intro-letter--l .intro-letter__body {
+  animation: intro-throw-l 1200ms linear 2400ms both;
+}
+.intro-scene:not(.intro-scene--still) .intro-letter--f .intro-letter__body {
+  animation: intro-throw-f 1500ms linear 3420ms both;
+}
+
+/* M establishes the motion: from lower left, a measured flight. Contact 1.55 s. */
+@keyframes intro-throw-m {
+  0% {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translate3d(calc(var(--cap) * 1.09), calc(var(--cap) * 0.133), calc(var(--cap) * 4.4)) rotateX(26deg) rotateY(-38deg) rotateZ(-18deg);
+    animation-timing-function: cubic-bezier(0.3, 0.12, 0.72, 0.6);
+  }
+  6% {
+    opacity: 1;
+  }
+  52% {
+    filter: blur(1.2px);
+  }
+  76% {
+    filter: blur(0);
+    transform: translate3d(0, 0, 0) rotateX(0) rotateY(0) rotateZ(0);
+    animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1);
+  }
+  84% {
+    transform: translate3d(0, 0, calc(var(--cap) * 0.07)) rotateX(-2.5deg) rotateY(1.5deg) rotateZ(0.4deg);
+    animation-timing-function: cubic-bezier(0.5, 0, 0.5, 1);
+  }
+  93% {
+    transform: translate3d(0, 0, calc(var(--cap) * -0.01)) rotateX(0.5deg) rotateY(0) rotateZ(0);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0);
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* I arrives faster and flatter, from the right. Contact 2.17 s. */
+@keyframes intro-throw-i {
+  0% {
+    opacity: 0;
+    filter: blur(3.5px);
+    transform: translate3d(calc(var(--cap) * 0.55), calc(var(--cap) * 0.093), calc(var(--cap) * 4.4)) rotateX(14deg) rotateY(44deg) rotateZ(12deg);
+    animation-timing-function: cubic-bezier(0.3, 0.05, 0.8, 0.6);
+  }
+  8% {
+    opacity: 1;
+  }
+  45% {
+    filter: blur(1px);
+  }
+  65% {
+    filter: blur(0);
+    transform: translate3d(0, 0, 0) rotateX(0) rotateY(0) rotateZ(0);
+    animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1);
+  }
+  76% {
+    transform: translate3d(0, 0, calc(var(--cap) * 0.05)) rotateX(-1.5deg) rotateY(-2deg) rotateZ(-0.6deg);
+    animation-timing-function: cubic-bezier(0.5, 0, 0.5, 1);
+  }
+  88% {
+    transform: translate3d(0, 0, calc(var(--cap) * -0.008));
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0);
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* L spins down from the upper left and rotates into alignment. Contact 3.28 s. */
+@keyframes intro-throw-l {
+  0% {
+    opacity: 0;
+    filter: blur(4px);
+    transform: translate3d(calc(var(--cap) * -0.56), calc(var(--cap) * -0.17), calc(var(--cap) * 4.3)) rotateX(-30deg) rotateY(-20deg) rotateZ(-128deg);
+    animation-timing-function: cubic-bezier(0.38, 0.04, 0.84, 0.52);
+  }
+  7% {
+    opacity: 1;
+  }
+  40% {
+    filter: blur(1.5px);
+    transform: translate3d(calc(var(--cap) * -0.37), calc(var(--cap) * -0.158), calc(var(--cap) * 2.2)) rotateX(-16deg) rotateY(-10deg) rotateZ(-52deg);
+    animation-timing-function: cubic-bezier(0.4, 0.2, 0.86, 0.6);
+  }
+  73% {
+    filter: blur(0);
+    transform: translate3d(0, 0, 0) rotateX(0) rotateY(0) rotateZ(0);
+    animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1);
+  }
+  82% {
+    transform: translate3d(0, 0, calc(var(--cap) * 0.06)) rotateX(2deg) rotateY(-1.5deg) rotateZ(1.4deg);
+    animation-timing-function: cubic-bezier(0.5, 0, 0.5, 1);
+  }
+  92% {
+    transform: translate3d(0, 0, calc(var(--cap) * -0.01)) rotateZ(-0.3deg);
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0);
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* F: held close to the camera for a beat, then the hardest, straightest throw.
+   Contact 4.22 s, a deeper recoil, settled by 4.9 s. */
+@keyframes intro-throw-f {
+  0% {
+    opacity: 0;
+    filter: blur(4.5px);
+    transform: translate3d(calc(var(--cap) * -1.4), calc(var(--cap) * 0.14), calc(var(--cap) * 4.8)) rotateX(-46deg) rotateY(14deg) rotateZ(6deg);
+    animation-timing-function: cubic-bezier(0.2, 0.4, 0.5, 1);
+  }
+  6% {
+    opacity: 1;
+  }
+  20% {
+    filter: blur(3.5px);
+    transform: translate3d(calc(var(--cap) * -1.4), calc(var(--cap) * 0.145), calc(var(--cap) * 4.6)) rotateX(-40deg) rotateY(12deg) rotateZ(5deg);
+    animation-timing-function: cubic-bezier(0.55, 0, 0.95, 0.45);
+  }
+  53% {
+    filter: blur(0);
+    transform: translate3d(0, 0, 0) rotateX(0) rotateY(0) rotateZ(0);
+    animation-timing-function: cubic-bezier(0.15, 0.75, 0.35, 1);
+  }
+  61% {
+    transform: translate3d(0, calc(var(--cap) * -0.01), calc(var(--cap) * 0.13)) rotateX(-4.5deg) rotateY(-1deg) rotateZ(-0.5deg);
+    animation-timing-function: cubic-bezier(0.5, 0, 0.6, 1);
+  }
+  70% {
+    transform: translate3d(0, 0, calc(var(--cap) * -0.025)) rotateX(1deg);
+    animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1);
+  }
+  80% {
+    transform: translate3d(0, 0, calc(var(--cap) * 0.028)) rotateX(-0.8deg);
+    animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1);
+  }
+  90% {
+    transform: translate3d(0, 0, calc(var(--cap) * -0.006));
+  }
+  100% {
+    opacity: 1;
+    filter: blur(0);
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+/* ---- Contact shadows: absent while the letter is in flight, tight at impact ---- */
+.intro-scene:not(.intro-scene--still) .intro-letter__shadow {
+  animation: intro-shadow 420ms cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+.intro-scene:not(.intro-scene--still) .intro-letter--m .intro-letter__shadow { animation-delay: 1380ms; }
+.intro-scene:not(.intro-scene--still) .intro-letter--i .intro-letter__shadow { animation-delay: 2040ms; }
+.intro-scene:not(.intro-scene--still) .intro-letter--l .intro-letter__shadow { animation-delay: 3120ms; }
+.intro-scene:not(.intro-scene--still) .intro-letter--f .intro-letter__shadow { animation-delay: 4080ms; animation-duration: 520ms; }
+
+@keyframes intro-shadow {
+  from {
+    opacity: 0;
+    transform: translate(calc(var(--cap) * 0.09), calc(var(--cap) * 0.16)) scale(1.16);
+  }
+  to {
+    opacity: 0.72;
+    transform: translate(calc(var(--cap) * 0.025), calc(var(--cap) * 0.045)) scale(1);
+  }
+}
+
+/* ---- Reflection that runs across the glass at each contact -------------------- */
+.intro-scene:not(.intro-scene--still) .intro-letter__glint {
+  animation: intro-glint 560ms cubic-bezier(0.25, 0.6, 0.35, 1) both;
+}
+.intro-scene:not(.intro-scene--still) .intro-letter--m .intro-letter__glint { animation-delay: 1550ms; }
+.intro-scene:not(.intro-scene--still) .intro-letter--i .intro-letter__glint { animation-delay: 2170ms; animation-duration: 440ms; }
+.intro-scene:not(.intro-scene--still) .intro-letter--l .intro-letter__glint { animation-delay: 3280ms; }
+.intro-scene:not(.intro-scene--still) .intro-letter--f .intro-letter__glint {
+  left: -190%;
+  right: -190%;
+  top: -70%;
+  bottom: -70%;
+  animation: intro-glint-heavy 900ms cubic-bezier(0.2, 0.65, 0.3, 1) 4220ms both;
+}
+
+@keyframes intro-glint {
+  0% { opacity: 0; transform: translateX(-18%); }
+  18% { opacity: 1; }
+  100% { opacity: 0; transform: translateX(22%); }
+}
+
+@keyframes intro-glint-heavy {
+  0% { opacity: 0; transform: translateX(-26%) scaleY(1.1); }
+  12% { opacity: 1; }
+  45% { opacity: 0.85; }
+  100% { opacity: 0; transform: translateX(30%) scaleY(1); }
+}
+
+/* ---- Highlight on the metal faces ------------------------------------------- */
+/* During each throw the highlight crosses the face as the letter turns towards the
+   light; once, during the hold, one reflection travels across the finished word. */
+.intro-scene:not(.intro-scene--still) .intro-letter__shine {
+  transform: translateX(-30%);
+  animation:
+    intro-shine-throw 900ms cubic-bezier(0.3, 0.2, 0.4, 1) both,
+    intro-shine-hold 900ms cubic-bezier(0.45, 0, 0.55, 1) forwards;
+}
+.intro-scene:not(.intro-scene--still) .intro-letter--m .intro-letter__shine { animation-delay: 780ms, 6500ms; }
+.intro-scene:not(.intro-scene--still) .intro-letter--i .intro-letter__shine { animation-delay: 1720ms, 6680ms; }
+.intro-scene:not(.intro-scene--still) .intro-letter--l .intro-letter__shine { animation-delay: 2620ms, 6800ms; }
+.intro-scene:not(.intro-scene--still) .intro-letter--f .intro-letter__shine { animation-delay: 3720ms, 6960ms; }
+
+@keyframes intro-shine-throw {
+  from { transform: translateX(-30%); }
+  to { transform: translateX(170%); }
+}
+
+@keyframes intro-shine-hold {
+  from { transform: translateX(-30%); }
+  to { transform: translateX(170%); }
+}
+
+/* ---- STUDIOS: revealed under F by a narrow sweep of ice-blue light ------------- */
+.intro-scene__studios {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+  padding: 0 calc(var(--cap) * 0.04);
+  font-family: var(--font);
+  font-weight: 600;
+  font-size: calc(var(--cap) * 0.2);
+  line-height: 1;
+  color: #dfe9f1;
+  text-shadow:
+    0 1px 0 rgba(4, 10, 16, 0.9),
+    0 0 calc(var(--cap) * 0.08) rgba(4, 10, 16, 0.6);
+}
+
+.intro-scene__char {
+  display: block;
+}
+
+.intro-scene:not(.intro-scene--still) .intro-scene__char {
+  opacity: 0;
+  animation: intro-char 380ms cubic-bezier(0.2, 0.6, 0.3, 1) both;
+}
+.intro-scene:not(.intro-scene--still) .intro-scene__char:nth-child(1) { animation-delay: 4900ms; }
+.intro-scene:not(.intro-scene--still) .intro-scene__char:nth-child(2) { animation-delay: 5010ms; }
+.intro-scene:not(.intro-scene--still) .intro-scene__char:nth-child(3) { animation-delay: 5120ms; }
+.intro-scene:not(.intro-scene--still) .intro-scene__char:nth-child(4) { animation-delay: 5230ms; }
+.intro-scene:not(.intro-scene--still) .intro-scene__char:nth-child(5) { animation-delay: 5340ms; }
+.intro-scene:not(.intro-scene--still) .intro-scene__char:nth-child(6) { animation-delay: 5450ms; }
+.intro-scene:not(.intro-scene--still) .intro-scene__char:nth-child(7) { animation-delay: 5560ms; }
+
+@keyframes intro-char {
+  from { opacity: 0; transform: translateY(12%); }
+  to { opacity: 1; transform: none; }
+}
+
+.intro-scene__sweep {
+  position: absolute;
+  top: -40%;
+  bottom: -40%;
+  left: 0;
+  width: calc(var(--cap) * 0.09);
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(142, 223, 255, 0.85) 50%, transparent);
+  box-shadow: 0 0 calc(var(--cap) * 0.18) rgba(142, 223, 255, 0.45);
+  border-radius: 50%;
+  opacity: 0;
+  mix-blend-mode: screen;
+}
+
+.intro-scene:not(.intro-scene--still) .intro-scene__sweep {
+  animation: intro-sweep 1000ms cubic-bezier(0.45, 0.05, 0.4, 1) 4820ms both;
+}
+
+@keyframes intro-sweep {
+  0% { opacity: 0; transform: translateX(calc(var(--cap) * -0.3)); }
+  12% { opacity: 1; }
+  82% { opacity: 0.9; }
+  100% { opacity: 0; transform: translateX(calc(var(--cap) * 3.45)); }
+}
+
+/* ---- Leave: wordmark fades from 8.4 s -------------------------------------- */
+@keyframes intro-scene-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+/* ---- Reduced motion: the finished wordmark, shown briefly, no movement ---------- */
+.intro-scene--still {
+  animation: intro-still 2200ms linear both;
+}
+
+@keyframes intro-still {
+  0% { opacity: 0; }
+  14% { opacity: 1; }
+  78% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .intro-scene--still {
+    animation-duration: 2200ms !important;
+  }
+}

@@ -91,7 +91,7 @@ test.describe('Touch (emulated mobile)', () => {
 
   test('rows scroll horizontally with a swipe', async ({ page }) => {
     await page.goto('/');
-    const track = page.getByTestId('row-movies').locator('.row__track');
+    const track = page.getByTestId('row-films').locator('.row__track');
     await track.scrollIntoViewIfNeeded();
     await expect(track).toBeVisible();
     const box = (await track.boundingBox())!;
@@ -110,7 +110,7 @@ test.describe('Touch (emulated mobile)', () => {
 
   test('tap to open a title and play it', async ({ page }) => {
     await page.goto('/');
-    await page.getByTestId('row-tv-shows').getByTestId('poster-card').first().tap();
+    await page.getByTestId('row-series').getByTestId('poster-card').first().tap();
     await expect(page).toHaveURL(/\/title\/northbound-signal$/);
     await page.getByTestId('play-button').tap();
     await expect(page.getByTestId('episode-label')).toHaveText('S1:E1 Static on the Line');
@@ -155,7 +155,7 @@ test.describe('Touch (emulated mobile)', () => {
   test('journey: home → search → movie → play by touch, no horizontal scroll at 390 px', async ({ page }) => {
     await page.goto('/');
     await noHorizontalScroll(page);
-    await page.getByTestId('nav-search-tab').tap();
+    await page.getByTestId('nav-search').tap();
     await expect(page).toHaveURL(/\/search$/);
     await page.getByTestId('search-input').fill('lanterns');
     await expect(page.getByTestId('results').getByTestId('poster-card')).toHaveCount(1);
@@ -166,9 +166,9 @@ test.describe('Touch (emulated mobile)', () => {
     await page.getByTestId('play-button').tap();
     await waitForPlayback(page, 1);
     await noHorizontalScroll(page);
-    // The bottom tab bar is the mobile navigation; the desktop pill bar is hidden.
+    // The masthead navigation stays in reach at 390 px.
     await page.goto('/');
-    await expect(page.getByTestId('nav-home-tab')).toBeVisible();
-    await expect(page.getByTestId('nav-home-pill')).toBeHidden();
+    await expect(page.getByTestId('nav-films')).toBeVisible();
+    await expect(page.getByTestId('nav-series')).toBeVisible();
   });
 });

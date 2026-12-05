@@ -5,49 +5,81 @@ the Claude Code cloud workspace (Linux, Chromium 1.63 build) against **isolated 
 instances**: a temporary database and media folder under `var/test/`, and random owner and
 moderator passwords that exist only in the test process's memory.
 
-## Summary
+## Summary (latest run: first-visit intro, footer credits, Render plug-and-play)
 
 | Check | Result |
 |---|---|
-| C++ unit tests (`npm run test:unit`) | **26 passed**, 0 failed |
-| Playwright functional tests (`npm run test:e2e`) | **57 passed**, 0 failed (desktop Chromium + iPhone 13 profile on Chromium) |
+| C++ unit tests (`npm run test:unit`) | **37 passed**, 0 failed (includes the daily catalog check lifecycle) |
+| Playwright functional tests (`npm test`, isolated database) | **77 passed**, 0 failed, 2 skipped by design (desktop Chromium + iPhone 13 profile on Chromium) |
+| Intro tests (`tests/e2e/intro.spec.ts`) | **20 passed** across both projects, 2 skipped by design (Escape and /watch autoplay run in the desktop project only) |
 | Production build (`npm run build`) | Passes (`tsc` strict, Vite, gzip assets) |
-| `npm audit` | 0 vulnerabilities |
+| `npm audit --omit=dev` | 0 vulnerabilities |
 | Vendored C++ libraries | `sha256sum -c third_party/SHA256SUMS`: all OK |
-| Docker image (`docker build .`) | Builds (778 MB, mostly FFmpeg); the build runs the 26 unit tests; container smoke test passed (below) |
-| Load test, API and HLS (bounded, 10 → 100 users) | 0% errors at every level (tables below) |
-| Mobile home CLS, before → after | 0 → 0 |
+| Docker image (production `Dockerfile`) | Builds (801 MB, mostly FFmpeg); the build runs the 37 unit tests and renders the demo media |
+| Container on `PORT=10000`, fresh data folder, restart (`scripts/verify-container.sh`) | **21 checks passed**, 0 failed; **53 Playwright tests passed against the container** (intro, browse, mobile, playback) |
+
+Which checks used emulation: every "mobile" result above ran on **Chromium with the iPhone 13
+profile** (390 × 844 viewport, touch, mobile user agent). No WebKit engine was available.
 
 ## Blocked or awaiting verification
 
-| Item | Status | Why |
+| Item | Status | Exact limitation, and how to repeat it |
 |---|---|---|
-| WebKit / Safari engine | **Not run** | WebKit is not installed in the workspace. The mobile tests use the iPhone 13 profile (size, touch, mobile user agent) on Chromium. Run `MOBILE_BROWSER=webkit npm run test:e2e` on a machine with WebKit. |
-| Physical iPhone | **Awaiting owner test** | Double-tap on F, Private Access with Safari password autofill, native HLS playback, captions, full screen, and the bottom tab bar under the home indicator need a real device. |
-| Production host (Render or Ubuntu + nginx) | **Awaiting owner deployment** | No live deployment or DNS changes were made. Check `Secure` cookies, HSTS, HTTPS, Render's `X-Forwarded-For` behavior and the persistent disk after deploying (README 4.6 and 4.8). |
-| nginx configuration | **Not run against nginx** | nginx is not installed in the workspace; the file was reviewed, not executed (`nginx -t` on the server). |
-| Remote CDN sources | Emulated | Owner-supplied HTTPS sources were tested with a fictional origin (`https://media.e2e.test`) served by request interception, including a long encoded signed URL and byte ranges. Real CDN CORS and token expiry need the owner's CDN. |
-| Passkeys | Not implemented (decision) | See README, "Private Access Setup → Security notes". |
+| Mobile WebKit (Safari engine) | **Could not run** | WebKit is not installed in the workspace and browser downloads are not permitted there. On a Mac or Linux machine: `npx playwright install webkit`, then `MOBILE_BROWSER=webkit npm run test:e2e`. |
+| Physical iPhone | **Awaiting owner test** | Needs a real device: open the onrender.com URL in Safari and follow README, "Deploy from GitHub to Render → Check it on your iPhone". |
+| Render itself | **Awaiting owner deployment** | Not deployed (nothing was purchased or published). The same image was run locally the way Render runs it (below). Render's build machines, disk mount, Shell and HTTPS proxy are verified only after **Deploy Blueprint**. |
+| Docker build inside this workspace | Worked around | The workspace intercepts HTTPS with its own CA, so `npm ci` inside Docker failed with `SELF_SIGNED_CERT_IN_CHAIN`. The verification build used a scratch copy of the Dockerfile that trusts that CA in the web stage only (`--build-context sandboxca=/root/.ccr`); the committed Dockerfile is unchanged and is what Render builds. Repeat anywhere with normal HTTPS: `./scripts/verify-container.sh`. |
+| nginx configuration | Not run against nginx | Reviewed, not executed (`nginx -t` on the server). |
+| Remote CDN sources | Emulated | Tested with a fictional origin (`https://media.e2e.test`) served by request interception. |
+
+## First-visit intro (tested)
+
+| Requirement | How it was checked | Result |
+|---|---|---|
+| Full silent sequence once, unlocks at the 10-second deadline (home) | fresh profile; overlay visible at `domcontentloaded`, no `audio`/`video` in the scene, removed after 9 to 13 s with reason `deadline` | Pass (desktop, emulated iPhone, container) |
+| Direct title entry | `/title/the-glass-harbor` on a fresh profile; title page loads underneath | Pass |
+| Background frozen during playback | wheel, PageDown, Space: `scrollY` stays 0; four Tab presses never focus anything inside the page (`#root` is `inert`) | Pass |
+| Autoplay held | direct `/watch` visit: video stays paused at 0 s for 3 s, then plays and advances after the intro | Pass (desktop) |
+| Decorative F inert | double-click / double-tap on the F position during the intro: no Private Access dialog | Pass |
+| Skip, Escape | button (keyboard and touch) and Escape release within 1 s | Pass |
+| Reduced motion | `reducedMotion: 'reduce'`: static wordmark, zero letter animations, released in under 5 s | Pass |
+| Blocked localStorage | `localStorage` getter throws: no overlay, no intro chunk request, page usable | Pass |
+| Background tab after the deadline | deadline timer held back (as a throttled background tab), `visibilitychange` after 10.3 s unlocks at once | Pass |
+| Refresh halfway, new tab, browser restart (persistent profile) | no overlay inserted at any time (MutationObserver from the first script), no `scene-*.js/css` request | Pass |
+| Private routes | `/owner`, `/moderator`, `/admin`: no overlay, flag not consumed | Pass |
+| After unlock | scrolling, Tab focus, navigation, video playback; real header F by double-click, Enter and double-tap opens Private Access | Pass |
+| No layout shift or scroll jump on release | hero bounding box identical before and after; `scrollY` unchanged | Pass |
+| Footer credits | both exact lines visible at 390 and 1440, no horizontal overflow | Pass |
+
+Visual review: frames seeked on the real CSS animations (`docs/intro/*.png`) and real-time
+recordings (`docs/intro/intro-1440-home.webm`, `intro-390-home.webm`, Chromium, 25 fps).
+Refined after review: the first throw originally filled the phone screen with an unreadable
+blur (Chromium blurs before the perspective projection), so the starting depth and blur
+were reduced; letters were flattened by a blend-mode group, so each letter now has its own
+perspective aimed at one shared vanishing point; the glass reflection was a hard bar and is
+now a soft, masked streak. Intro chunk: 1.9 KB JS + 2.0 KB CSS gzip, only on a first visit;
+the gate adds about 1.3 KB gzip to the main bundle.
 
 ## Deployment checks (Docker image used by `render.yaml`)
 
-Built in the workspace with `docker build`. The workspace's HTTPS proxy needed its CA
-certificate and host networking for `npm ci`; that was added only in a scratch copy of the
-Dockerfile, so the committed Dockerfile is what Render builds. The container was run the
-way Render runs it (`PORT` set by the host, a persistent disk at `/var/data` that is
-**owned by root**):
+`./scripts/verify-container.sh` ran the image with `PORT=10000` (not the default 8080), a
+fresh host folder mounted at `/var/data`, and `RENDER_EXTERNAL_URL` as Render sets it:
 
-- `/api/health` → `{"schemaVersion":3,"status":"ok"}`; migrations 1 to 3 applied on the empty disk.
-- `/title/anything` → the website (SPA fallback); headers include the CSP,
-  `X-Frame-Options: DENY`, and HSTS; the entry script is sent gzip (107,495 bytes).
-- `access-status` → both passwords `NOT SET` (private access disabled on a new deployment).
-- `set-owner-password --password-stdin` through `docker exec` (as root, like Render's
-  Shell) → set; the database files on the disk are owned by `milf`, and the server
-  process runs as `milf` (only `tini` runs as root).
-- Sign-in returns `milf_private_session=…; Path=/api; HttpOnly; SameSite=Strict; Max-Age=43200; Secure`.
-- The password does not appear in the container log.
+- First start: `First start: creating the database and importing the demo catalog (one time).`;
+  `/api/health` → `{"schemaVersion":4,"status":"ok"}` after 6 s (it answers only after migrations).
+- Deep links refreshed: `/title/the-glass-harbor` and `/watch/northbound-signal?episode=…` → 200
+  with the app shell; hashed assets → 200; `/assets/does-not-exist.js`, `/api/does-not-exist`,
+  `/api/catalog/titles/does-not-exist`, `/media/does-not-exist/video.mp4` → **404** (never the
+  app shell); CSP header present; 7 playable demo IDs in the catalog.
+- `set-owner-password --password-stdin` and `set-moderator-password --password-stdin` through
+  `docker exec` (random values read from a private temp file, never printed or passed as arguments).
+- Browser, first run: owner signs in through the F, edits a title, deletes a demo title, plays a film.
+- Restart with the same folder: no second demo import; owner password, title edit, deletion
+  and the analytics playback start all survived.
 
-Not verified: Render itself (its build machines, disk mount, Shell, and proxy headers).
+## Earlier runs
+
+Earlier runs on this branch (Private Access, panels, catalog check) are summarized below.
 
 ## Bugs found and fixed
 

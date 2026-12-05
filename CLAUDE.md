@@ -10,7 +10,8 @@ dashboard are UTC.
 
 ## Brand
 - Name: MILF Studios. Future production URL: https://tv.milf-studios.com
-- Exact footer credit: `Developed by Lucas Advanced Technologies`
+- Exact footer credits, two lines: `Developed by Lucas Advanced Technologies` and
+  `Special credits to MILF COMMUNITY`
 - Colors: midnight `#080E16` background, ice-blue `#8EDFFF` accents, cool-white `#EFF8FF` text.
   Restrained glow only on primary actions and focus states. Transitions 150–220 ms,
   opacity/transform only, and respect `prefers-reduced-motion`.
@@ -26,6 +27,14 @@ continuous (same font run, no horizontal padding), keep `touch-action: manipulat
 the F only, and never add private links to public navigation. Implementation:
 `web/src/components/Wordmark.tsx`, `web/src/private/`; tests: `tests/e2e/private.spec.ts`,
 `tests/e2e/owner.spec.ts`, and `tests/e2e/mobile.spec.ts`.
+
+## First-visit intro (do not break)
+`web/src/lib/intro.ts` (main bundle) decides before React renders: public pages only, once
+per browser profile via the stable localStorage key `milfStudios.introSeen` (written when it
+starts; storage errors mean no intro). It owns the lock (`inert` on `#root`, scroll/keys
+blocked, media paused), the 10 s deadline (2.6 s reduced motion), Skip/Escape and cleanup.
+The scene (`web/src/intro/`) is a lazy chunk requested only when the intro plays. Tests set
+the flag through `storageState` in `playwright.config.ts`; `tests/e2e/intro.spec.ts` opts out.
 
 ## Private access rules
 - Private access is disabled until a password is set with `set-owner-password` /
@@ -44,7 +53,8 @@ the F only, and never add private links to public navigation. Implementation:
 - `web/` React + TypeScript + Vite frontend (Vite root is `web/`, output `dist/`).
 - `demo/` demo catalog text; `scripts/generate-demo-media.sh` renders the media.
 - `scripts/` bootstrap, dev stack, e2e runner, load test.
-- `deploy/` nginx site and systemd unit for production; `Dockerfile` + `render.yaml` for Render.
+- `deploy/` nginx site and systemd unit for production; `Dockerfile` + `render.yaml` for Render
+  (README, "Deploy from GitHub to Render"; check the image with `scripts/verify-container.sh`).
   In production the API serves `dist/` itself (`WEB_ROOT`) with the CSP and gzip assets.
 - `var/` (gitignored) local database, media, demo build, test runs.
 

@@ -5,6 +5,7 @@ import { Artwork } from '../components/Artwork';
 import { Icon } from '../components/Icon';
 import { EmptyState, ErrorState, Loading } from '../components/Status';
 import { formatRuntime } from '../lib/format';
+import { takePlayback } from '../lib/prefetch';
 import { getProgress, isFinished } from '../lib/progress';
 import { useAsync, useDocumentTitle } from '../lib/useAsync';
 import { DEFAULT_STALL_MS, episodeLabel, Player, type EngineOverride } from '../player/Player';
@@ -42,7 +43,7 @@ function WatchDetails({ info }: { info: PlaybackInfo }) {
             </Link>
           )}
           <Link className="button button--ghost" to={`/title/${encodeURIComponent(info.titleId)}`}>
-            <Icon name="info" size={18} /> Details
+            Details
           </Link>
         </div>
       </div>
@@ -63,10 +64,10 @@ function WatchDetails({ info }: { info: PlaybackInfo }) {
                     data-testid="watch-episode-link"
                   >
                     <span className="mini-episode__thumb">
-                      <Artwork image={e.still} alt="" sizes="160px" fallbackLabel={`E${e.episode}`} />
-                      <span className="badge-overlay">E{e.episode}</span>
+                      <Artwork image={e.still} alt="" sizes="160px" fallbackLabel={`Episode ${e.episode}`} />
                     </span>
                     <span className="mini-episode__text">
+                      <span className="mini-episode__code">Episode {e.episode}</span>
                       <span className="mini-episode__name">{e.name}</span>
                       <span className="muted small">
                         {current ? 'Playing now' : progress && isFinished(progress) ? 'Watched' : e.available ? formatRuntime(e.runtimeMinutes) : 'Not available yet'}
@@ -90,7 +91,10 @@ export default function WatchPage() {
   // Testing aids: ?engine=native|hls.js|mp4 forces a playback path; ?stall=ms shortens the stall watchdog.
   const engine = parseEngine(params.get('engine'));
   const stallMs = parseStall(params.get('stall'));
-  const { data, error, loading, reload } = useAsync(() => api.playback(titleId, episodeId), [titleId, episodeId]);
+  const { data, error, loading, reload } = useAsync(
+    () => takePlayback(titleId, episodeId) ?? api.playback(titleId, episodeId),
+    [titleId, episodeId],
+  );
   useDocumentTitle(data ? [data.titleName, episodeLabel(data)].filter(Boolean).join(' · ') : 'Watch');
 
   if (loading && !data) {

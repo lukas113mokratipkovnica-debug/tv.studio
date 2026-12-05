@@ -4,6 +4,10 @@
 #   docker build -t milf-studios .
 #   docker run -p 8080:8080 -v milf-data:/var/data milf-studios
 #
+# It listens on 0.0.0.0:$PORT (Render sets PORT). On first start with an empty data
+# folder it creates the database and imports the playable demo catalog baked into the
+# image; later starts keep everything on the disk (accounts, edits, uploads, history).
+#
 # The image holds no passwords. Private access stays disabled until the owner sets one:
 #   docker exec -it <container> milf-studios-api set-owner-password
 # (On Render: open the service's Shell tab and run the same command.)
@@ -22,7 +26,7 @@ RUN npm run build:web
 # ---- 2. API (C++20) ---------------------------------------------------------------
 FROM ubuntu:24.04 AS api
 RUN apt-get update \
- && apt-get install -y --no-install-recommends build-essential cmake pkg-config libsqlite3-dev \
+ && apt-get install -y --no-install-recommends build-essential cmake pkg-config libsqlite3-dev libssl-dev tzdata \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY third_party ./third_party
@@ -31,11 +35,21 @@ RUN cmake -S server -B server/build -DCMAKE_BUILD_TYPE=Release \
  && cmake --build server/build -j"$(nproc)" \
  && ./server/build/milf-studios-tests
 
-# ---- 3. Runtime -------------------------------------------------------------------
+# ---- 3. Demo catalog media (original, generated with FFmpeg; no downloads) -------------
+FROM ubuntu:24.04 AS demo
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ffmpeg fonts-dejavu-core fontconfig \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY demo ./demo
+COPY scripts/generate-demo-media.sh ./scripts/
+RUN DEMO_BUILD_DIR=/demo ./scripts/generate-demo-media.sh --media-only
+
+# ---- 4. Runtime -------------------------------------------------------------------
 FROM ubuntu:24.04
 # ffmpeg is used by `milf-studios-api import` and Owner Panel uploads (stills, captions).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends libsqlite3-0 ffmpeg ca-certificates tini util-linux \
+ && apt-get install -y --no-install-recommends libsqlite3-0 libssl3 tzdata ffmpeg ca-certificates tini util-linux \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 10001 --create-home milf \
  && mkdir -p /var/data && chown milf:milf /var/data
@@ -47,6 +61,8 @@ COPY --from=api /src/server/build/milf-studios-api /usr/local/lib/milf-studios/m
 # console commands typed in the hosting Shell (which runs as root).
 COPY --chmod=755 deploy/docker/milf-studios-api /usr/local/bin/milf-studios-api
 COPY --from=web /src/dist ./dist
+# Imported once, into an empty data folder (see the wrapper; SEED_DEMO_CONTENT=false skips it).
+COPY --from=demo /demo ./demo
 
 ENV MILF_STUDIOS_ROOT=/app \
     APP_ENV=production \

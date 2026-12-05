@@ -8,7 +8,7 @@ and the playback-problem queue). Private access is **disabled until you set a pa
 (see [Private Access Setup](#private-access-setup)).
 
 - Future production address: **https://tv.milf-studios.com**
-- Footer credit: **Developed by Lucas Advanced Technologies**
+- Footer credits: **Developed by Lucas Advanced Technologies** and **Special credits to MILF COMMUNITY**
 - Language: English (en-US)
 
 | Part | Technology |
@@ -387,6 +387,88 @@ Enforced by the API on every request, not only hidden in the interface:
 
 ---
 
+## Deploy from GitHub to Render
+
+The recommended way to put MILF Studios online. One Render **Docker Web Service** builds
+this repository (website and C++ API), serves the site, the API and the media from one
+address, and keeps the database and uploads on a persistent disk.
+
+**Costs, before you confirm anything.** A persistent disk needs a paid instance, so this
+Blueprint creates two billed items: a **Starter** web service and a **10 GB disk**. Render
+shows both, with prices, on the Blueprint review screen; nothing is created or billed until
+you click **Deploy Blueprint**. No other paid service is used.
+
+**What you supply: nothing for the first deploy.** The service uses its own
+`https://<name>.onrender.com` address automatically. Values you may add later
+(**your service → Environment**, then **Manual Deploy**):
+
+| Value | When | Example |
+|---|---|---|
+| `APP_PUBLIC_URL` | after you connect tv.milf-studios.com | `https://tv.milf-studios.com` |
+| `MEDIA_ALLOWED_ORIGINS` | only for video hosted on another HTTPS site | `https://cdn.example.com` |
+| `DISCOVERY_FEED_TOKEN` | only for a partner feed that needs a key (mark it secret) | from your partner |
+| `SEED_DEMO_CONTENT` | set `false` before the first deploy to start with an empty catalog | `false` |
+
+Passwords are never environment variables: you set them in the Shell (step 5).
+
+### Steps
+
+1. **Sign in** at dashboard.render.com and connect your GitHub account when asked.
+2. Click **New → Blueprint**, choose the `tv.studio` repository, and pick the **branch**
+   to deploy: `main` once this work is merged, or the branch it is on now
+   (`claude/milf-studios-cloud-setup-ld698x`). Render reads `render.yaml`.
+3. Review the screen: one web service `milf-studios` (Docker, Starter) with the disk
+   `milf-studios-data` mounted at `/var/data`. Render asks for no values. Click
+   **Deploy Blueprint**: this is the step that starts billing.
+4. **Wait for the first deploy** (about 10 to 20 minutes: it builds the site, compiles
+   and tests the API, and renders the demo videos). In **Logs** you will see
+   `First start: creating the database and importing the demo catalog (one time).`
+   followed by the server starting. The deploy turns **Live** when `/api/health` answers
+   `{"schemaVersion":4,"status":"ok"}` (it only answers after the database migrations
+   have finished).
+5. **Create your owner credential privately.** Open the service's **Shell** tab and run:
+
+   ```bash
+   milf-studios-api set-owner-password
+   ```
+
+   Type the password at the hidden prompt, then repeat it (at least 12 characters;
+   nothing is shown on screen or saved in the shell history). Expected:
+   `The owner password is set. Every existing owner session has been signed out.`
+   Optional: `milf-studios-api set-moderator-password` for
+   the shared moderator password, and `milf-studios-api access-status` to check.
+6. **Find the public URL** at the top of the service page, under its name:
+   `https://milf-studios.onrender.com` (Render adds a suffix if that name is taken).
+
+### Check it on your iPhone
+
+1. Open the public URL in Safari. On the first visit the 10-second intro plays once
+   (M, I, L, F, then STUDIOS), then the home page unlocks by itself. Refresh: it does not
+   play again.
+2. Tap a film, tap **Watch Movie**, and check the video plays; tap a series and try
+   **Play S1:E1**.
+3. Scroll to the bottom: the footer shows *Developed by Lucas Advanced Technologies* and
+   *Special credits to MILF COMMUNITY*.
+4. Double-tap the **F** in the header wordmark, enter your owner password, and you land
+   in the Owner Panel. A single tap does nothing.
+5. To see the intro again, clear the site's data: **Settings → Apps → Safari → Advanced
+   → Website Data**, swipe left on the site, **Delete**.
+
+### Later
+
+- **Updates:** `autoDeploy` is off, so pushes never go live on their own. Click
+  **Manual Deploy → Deploy latest commit**. The disk is kept: accounts, passwords,
+  catalog edits, uploads, playback history and analytics stay; the demo catalog is never
+  imported again (a marker file on the disk records the first import).
+- **Custom domain:** **Settings → Custom Domains → Add** `tv.milf-studios.com`, create
+  the DNS record Render shows at your DNS provider, wait for the certificate, then set
+  `APP_PUBLIC_URL=https://tv.milf-studios.com` and redeploy. The onrender.com address
+  keeps working.
+- **Troubleshooting:** a deploy that fails before "Live" shows the reason in **Events**
+  and **Logs**; the build runs the C++ unit tests and stops on a failure. If the site
+  shows no titles after a first start, check the log for `Warning: demo import failed`.
+- Moving the service to another region, or deleting it, deletes the disk.
+
 ## 3. Values you must supply
 
 For **local development you do not need to change anything**: `.env.example` already
@@ -564,26 +646,8 @@ browser's developer tools, the `milf_private_session` cookie must show **HttpOnl
 
 ### 4.8 Alternative: deploy on Render
 
-`render.yaml` describes one Docker web service (the `Dockerfile` builds the website and
-the API and runs the tests) with a 10 GB persistent disk at `/var/data` for the database
-and media. A service with a disk needs a paid instance type and runs as one instance.
-
-1. In the Render dashboard, choose **New → Blueprint**, connect this GitHub repository,
-   and pick the branch. Render reads `render.yaml`.
-2. When asked, enter `APP_PUBLIC_URL`: first the `https://<service>.onrender.com` address
-   Render shows, later `https://tv.milf-studios.com` after you connect the domain
-   (**Settings → Custom Domains**, then the DNS record Render gives you). Leave
-   `MEDIA_ALLOWED_ORIGINS` empty unless you host video on another HTTPS site.
-3. Deploy. The health check `/api/health` must report `"status":"ok"`.
-4. Open **Shell** on the service and run Steps 1 and 2 of
-   [Private Access Setup](#private-access-setup) with the `milf-studios-api` prefix.
-5. To add your own titles, upload them in the **Owner Panel → Catalog** (artwork,
-   captions, and video URLs) or copy a title folder to the disk and run
-   `milf-studios-api import /var/data/imports/<folder>` in the Shell.
-
-Changing `APP_PUBLIC_URL` later requires a redeploy (**Manual Deploy**). Updates deploy
-when you click **Manual Deploy** (`autoDeploy` is off so pushes never go live by
-themselves).
+See [Deploy from GitHub to Render](#deploy-from-github-to-render): one Docker service
+with a persistent disk, no server to maintain.
 
 ---
 
@@ -656,6 +720,65 @@ run `sudo -u milf /opt/milf-studios/server/build/milf-studios-api import /var/li
 nginx serves the new files immediately; no restart is needed.
 
 ---
+
+## First-visit intro
+
+The first time a browser opens a public page, a 10-second, silent intro plays over the
+requested page: four metal letters, M, I, L and F, are thrown from the viewer's position
+onto dark frosted glass, STUDIOS is revealed underneath, then the glass clears and the
+page unlocks by itself.
+
+- **Once per browser profile.** The flag `milfStudios.introSeen` is stored in
+  localStorage when the intro starts, so a refresh, Skip, Back or a closed tab all count.
+  Later visits, new tabs and browser restarts open the page directly; the intro code and
+  styles are not even downloaded.
+- **Skip:** the **Skip intro** button (keyboard reachable) or **Escape**.
+- **Reduced motion** (system setting): a brief static wordmark instead of the throws.
+- **Never blocks:** if storage is blocked, the site opens normally; any failure, a Back
+  navigation, or a tab returning from the background after the 10-second deadline
+  unlocks immediately. `/owner`, `/moderator` and `/admin` never show it.
+- While it plays, the page underneath loads but cannot scroll, take focus or start video.
+- Code: `web/src/lib/intro.ts` (gate, lock, deadline) and `web/src/intro/` (scene).
+  Tests: `tests/e2e/intro.spec.ts`. To see it again, clear the site's data in the browser.
+
+## Daily catalog check
+
+Once a day (default 04:00 Europe/Zagreb) the server checks a permitted listing for new
+films, new series and new episodes of existing series, and puts what it finds into
+**Owner Panel → Catalog Sync** for review. It never publishes by itself and never copies
+stream URLs, access tokens or embedded players.
+
+**CineJoy:** inspected on 2026-12-05. It offers no public feed, API, sitemap or terms that
+permit automated listing access (it is a single-page app that loads its listings from a
+third-party movie database with its own key), so it is shown as **Not connected: no
+permitted feed** and is not scraped. Use a partner feed or the CSV import instead.
+
+- **Enable:** Owner Panel → Catalog Sync → Sources → paste the HTTPS feed URL → Save. The
+  first successful check records a baseline (nothing is flagged as new); later checks
+  list new films, new series and new episodes. Console: `milf-studios-api sync-feed <url>`.
+- **Pause / resume:** the **Pause daily check** button (or `sync-pause` / `sync-resume`).
+  To turn the schedule off for the process, set `DISCOVERY_SCHEDULE_ENABLED=false`.
+- **Run now:** the **Run now** button, or `milf-studios-api sync-now`; it uses the same
+  code as the schedule, and only one run can hold the lock at a time.
+- **CSV import:** Sources → choose a `.csv` file → Import. Columns (header row required):
+  `type,title,year,release_date,url,series_id,series_title,season,episode,episode_title,id`
+  with `type` = `movie`, `series` or `episode`. Importing the same file twice creates no
+  duplicates.
+- **Feed format (JSON):** `{"items":[{"id","type","title","year","releaseDate","url",
+  "series":{"id","title"},"season","episode","episodeTitle"}],"next":"<same-origin URL>"}`.
+  An optional `DISCOVERY_FEED_TOKEN` is sent as `Authorization: Bearer`.
+- **Review → publish:** open a candidate, match it to an existing title or create a draft,
+  attach a source, confirm the rights, run the preview playback check, then Publish.
+  Drafts are never visible on the public site. Moderators see health and can flag a
+  mismatch, nothing more.
+- **Time zone and DST:** `DISCOVERY_TIME` (HH:MM) in `DISCOVERY_TIMEZONE`. 04:00 Zagreb is
+  03:00 UTC in winter and 02:00 UTC in summer; a skipped spring time runs at the end of the
+  gap, a repeated autumn time runs once. A slot missed while the server was down runs
+  shortly after the next start.
+- **Troubleshoot:** Owner Panel → Catalog Sync → Runs shows each run's status and reason
+  (`source_unavailable`, `source_denied`, `structure_changed`, `empty_listing`,
+  `suspicious_drop`, `run_in_progress`). A failed or empty run never removes anything:
+  the last good state is kept. `milf-studios-api sync-status` prints the same summary.
 
 ## Reference
 

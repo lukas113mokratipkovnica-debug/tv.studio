@@ -1,61 +1,118 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 
-import { api, watchPath, type TitleSummary } from '../api';
+import { api, episodeCode, watchPath, type NewEpisode, type TitleSummary } from '../api';
 import { Artwork } from '../components/Artwork';
 import { Icon } from '../components/Icon';
 import { PosterCard } from '../components/PosterCard';
 import { Row, RowItem } from '../components/Row';
+import { Stage } from '../components/Stage';
 import { EmptyState, ErrorState } from '../components/Status';
-import { formatClock, formatRuntime } from '../lib/format';
+import { formatClock, formatRuntime, LOCALE } from '../lib/format';
 import { summaryTarget } from '../lib/playTarget';
+import { prefetchPlayback, prefetchWatchChunk } from '../lib/prefetch';
 import { continueWatching, removeProgress, subscribeProgress, type ProgressEntry } from '../lib/progress';
 import { useAsync, useDocumentTitle } from '../lib/useAsync';
 
-function useProgressVersion(): number {
-  const [version, setVersion] = useState(0);
-  useEffect(() => subscribeProgress(() => setVersion((v) => v + 1)), []);
-  return version;
+const addedOn = new Intl.DateTimeFormat(LOCALE, { month: 'short', day: 'numeric' });
+
+function useContinueWatching(): ProgressEntry[] {
+  const [entries, setEntries] = useState<ProgressEntry[]>(() => continueWatching());
+  useEffect(() => subscribeProgress(() => setEntries(continueWatching())), []);
+  return entries;
 }
 
-function Hero({ title }: { title: TitleSummary }) {
-  useProgressVersion();
+function warmUp(titleId: string, episodeId?: string) {
+  prefetchWatchChunk();
+  prefetchPlayback(titleId, episodeId);
+}
+
+/** Returning viewers: the exact episode and position to pick up from. */
+function ResumeStage({ entry }: { entry: ProgressEntry }) {
+  const percent = Math.min(100, Math.max(2, Math.round((entry.position / entry.duration) * 100)));
+  const path = watchPath(entry.titleId, entry.episodeId);
+  return (
+    <Stage
+      testId="hero"
+      variant="resume"
+      landscape={entry.backdrop}
+      portrait={null}
+      kicker="Pick up where you left off"
+      heading={entry.titleName}
+      lines={[
+        entry.episodeLabel ?? 'Film',
+        `Stopped at ${formatClock(entry.position)} of ${formatClock(entry.duration)}`,
+      ]}
+      progress={percent}
+      primary={
+        <Link
+          to={path}
+          className="button button--play button--large"
+          data-testid="watch-now"
+          data-kind="resume"
+          onPointerEnter={() => warmUp(entry.titleId, entry.episodeId)}
+          onFocus={() => warmUp(entry.titleId, entry.episodeId)}
+        >
+          <Icon name="play" size={20} />
+          Resume
+          <span className="button__detail">{entry.episodeLabel ? `${entry.episodeLabel.split(' ')[0]} · ` : ''}{formatClock(entry.position)}</span>
+        </Link>
+      }
+      secondary={
+        <Link to={`/title/${encodeURIComponent(entry.titleId)}`} className="button button--quiet button--large" data-testid="hero-details">
+          Details
+        </Link>
+      }
+    />
+  );
+}
+
+/** New viewers: one featured title and a way into the catalog. */
+function FeatureStage({ title }: { title: TitleSummary }) {
   const target = summaryTarget(title);
   const details = [
     String(title.year),
-    title.kind === 'movie' ? formatRuntime(title.runtimeMinutes ?? 0) : `${title.seasonCount === 1 ? '1 season' : `${title.seasonCount ?? 0} seasons`}`,
-    title.genres.slice(0, 3).join(' · '),
+    title.kind === 'movie' ? formatRuntime(title.runtimeMinutes ?? 0) : title.seasonCount === 1 ? '1 season' : `${title.seasonCount ?? 0} seasons`,
+    title.genres.slice(0, 2).join(', '),
+    title.maturityRating,
   ].filter(Boolean);
   return (
-    <section className="hero" aria-labelledby="hero-title" data-testid="hero">
-      <div className="hero__media">
-        <Artwork image={title.backdrop} alt="" sizes="100vw" className="hero__image" shape="landscape" priority />
-      </div>
-      <div className="hero__content">
-        <p className="eyebrow">Featured {title.kind === 'movie' ? 'movie' : 'series'}</p>
-        <h1 className="hero__title" id="hero-title">
-          {title.name}
-        </h1>
-        <p className="meta-row">
-          <span className="rating-badge">{title.maturityRating}</span>
-          {details.map((d) => (
-            <span key={d}>{d}</span>
-          ))}
+    <Stage
+      testId="hero"
+      variant="feature"
+      landscape={title.backdrop}
+      // Posters usually carry their own title text, which would collide with the heading;
+      // phones get a portrait crop of the backdrop instead (the poster only when there is none).
+      portrait={title.backdrop ? null : title.poster}
+      kicker={title.kind === 'movie' ? 'Featured film' : 'Featured series'}
+      heading={title.name}
+      lines={[details.join(' · ')]}
+      synopsis={title.synopsis}
+      primary={
+        <Link
+          to={target.path}
+          className="button button--play button--large"
+          data-testid="watch-now"
+          data-kind={target.kind}
+          onPointerEnter={() => warmUp(title.id)}
+          onFocus={() => warmUp(title.id)}
+        >
+          <Icon name="play" size={20} />
+          {target.label}
+        </Link>
+      }
+      secondary={
+        <Link to={`/title/${encodeURIComponent(title.id)}`} className="button button--quiet button--large" data-testid="hero-details">
+          Details
+        </Link>
+      }
+      footer={
+        <p className="stage__browse" data-testid="browse-path">
+          <span>Or browse</span> <Link to="/browse?type=movie">all films</Link> <span>and</span>{' '}
+          <Link to="/browse?type=series">all series</Link>
         </p>
-        <p className="hero__synopsis">{title.synopsis}</p>
-        <div className="actions">
-          <Link to={target.path} className="button button--primary button--large" data-testid="watch-now">
-            <Icon name="play" size={20} />
-            {target.label}
-            {target.detail && <span className="button__detail">{target.detail}</span>}
-          </Link>
-          <Link to={`/title/${encodeURIComponent(title.id)}`} className="button button--ghost button--large" data-testid="hero-details">
-            <Icon name="info" size={20} />
-            Details
-          </Link>
-        </div>
-      </div>
-    </section>
+      }
+    />
   );
 }
 
@@ -63,29 +120,27 @@ function ResumeCard({ entry }: { entry: ProgressEntry }) {
   const percent = Math.min(100, Math.max(2, Math.round((entry.position / entry.duration) * 100)));
   const left = Math.max(0, entry.duration - entry.position);
   return (
-    <div className="resume-card" data-testid="continue-card" data-title-id={entry.titleId}>
-      <Link to={watchPath(entry.titleId, entry.episodeId)} className="resume-card__link" aria-label={`Resume ${entry.titleName}${entry.episodeLabel ? `, ${entry.episodeLabel}` : ''} at ${formatClock(entry.position)}`}>
-        <span className="resume-card__frame">
-          <Artwork image={entry.backdrop} alt="" sizes="(min-width: 768px) 320px, 72vw" className="resume-card__image" fallbackLabel={entry.titleName} />
-          <span className="resume-card__scrim" aria-hidden="true" />
-          <span className="resume-card__play" aria-hidden="true">
-            <Icon name="play" size={22} />
-          </span>
-          <span className="progress-bar" role="progressbar" aria-label="Watched" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
-            <span className="progress-bar__fill" style={{ width: `${percent}%` }} />
+    <div className="still-card still-card--resume" data-testid="continue-card" data-title-id={entry.titleId}>
+      <Link
+        to={watchPath(entry.titleId, entry.episodeId)}
+        className="still-card__link"
+        aria-label={`Resume ${entry.titleName}${entry.episodeLabel ? `, ${entry.episodeLabel}` : ''} at ${formatClock(entry.position)}`}
+      >
+        <span className="still-card__frame">
+          <Artwork image={entry.backdrop} alt="" sizes="(min-width: 768px) 320px, 72vw" fallbackLabel={entry.titleName} />
+          <span className="progress-line" role="progressbar" aria-label="Watched" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+            <span className="progress-line__fill" style={{ width: `${percent}%` }} />
           </span>
         </span>
-        <span className="resume-card__text">
-          <span className="resume-card__name">{entry.titleName}</span>
-          <span className="resume-card__meta">
-            {entry.episodeLabel ? `${entry.episodeLabel} · ` : ''}
-            {entry.position < 5 ? 'Up next' : `${Math.max(1, Math.round(left / 60))} min left`}
-          </span>
+        <span className="still-card__kicker">{entry.episodeLabel ?? 'Film'}</span>
+        <span className="still-card__name">{entry.titleName}</span>
+        <span className="still-card__meta">
+          {formatClock(entry.position)} · {Math.max(1, Math.round(left / 60))} min left
         </span>
       </Link>
       <button
         type="button"
-        className="resume-card__remove"
+        className="still-card__remove"
         aria-label={`Remove ${entry.titleName} from Continue Watching`}
         onClick={() => removeProgress(entry.titleId, entry.episodeId)}
       >
@@ -95,26 +150,36 @@ function ResumeCard({ entry }: { entry: ProgressEntry }) {
   );
 }
 
-function ContinueWatchingRow() {
-  const [entries, setEntries] = useState<ProgressEntry[]>(() => continueWatching());
-  useEffect(() => subscribeProgress(() => setEntries(continueWatching())), []);
-  if (entries.length === 0) return null;
+function EpisodeCard({ episode }: { episode: NewEpisode }) {
   return (
-    <Row id="continue-watching" title="Continue Watching" variant="landscape">
-      {entries.map((entry) => (
-        <RowItem key={`${entry.titleId}:${entry.episodeId ?? ''}`}>
-          <ResumeCard entry={entry} />
-        </RowItem>
-      ))}
-    </Row>
+    <div className="still-card" data-testid="new-episode-card" data-episode-id={episode.id}>
+      <Link
+        to={watchPath(episode.titleId, episode.id)}
+        className="still-card__link"
+        aria-label={`Play ${episode.titleName}, ${episodeCode(episode)} ${episode.name}`}
+        onPointerEnter={() => warmUp(episode.titleId, episode.id)}
+        onFocus={() => warmUp(episode.titleId, episode.id)}
+      >
+        <span className="still-card__frame">
+          <Artwork image={episode.still} alt="" sizes="(min-width: 768px) 320px, 72vw" fallbackLabel={episode.titleName} />
+        </span>
+        <span className="still-card__kicker">{episode.titleName}</span>
+        <span className="still-card__name">
+          {episodeCode(episode)} · {episode.name}
+        </span>
+        <span className="still-card__meta">
+          Added {addedOn.format(episode.publishedAt)} · {formatRuntime(episode.runtimeMinutes)}
+        </span>
+      </Link>
+    </div>
   );
 }
 
 function HomeSkeleton() {
   return (
-    <div className="home" aria-busy="true" role="status" aria-label="Loading movies and TV shows">
-      <div className="hero hero--skeleton" />
-      <div className="home__rows">
+    <div className="home" aria-busy="true" role="status" aria-label="Loading films and series">
+      <div className="stage stage--skeleton" />
+      <div className="home__shelves">
         {[0, 1].map((r) => (
           <div key={r} className="row row--poster">
             <div className="skeleton skeleton--heading" />
@@ -135,17 +200,45 @@ function HomeSkeleton() {
 export default function HomePage() {
   useDocumentTitle(undefined);
   const { data, error, loading, reload } = useAsync(() => api.home(), []);
+  const resume = useContinueWatching();
 
   if (loading && !data) return <HomeSkeleton />;
   if (error && !data) return <div className="page"><ErrorState message={error.message} onRetry={reload} /></div>;
   if (!data) return null;
 
+  const [current, ...earlier] = resume;
   const hasTitles = data.rows.some((row) => row.titles.length > 0);
   return (
     <div className="home">
-      {data.featured && <Hero title={data.featured} />}
-      <div className={`home__rows${data.featured ? '' : ' home__rows--no-hero'}`}>
-        <ContinueWatchingRow />
+      {current ? <ResumeStage entry={current} /> : data.featured && <FeatureStage title={data.featured} />}
+      <div className={`home__shelves${current || data.featured ? '' : ' home__shelves--bare'}`}>
+        {earlier.length > 0 && (
+          <Row id="continue-watching" title="Continue Watching" variant="landscape">
+            {earlier.map((entry) => (
+              <RowItem key={`${entry.titleId}:${entry.episodeId ?? ''}`}>
+                <ResumeCard entry={entry} />
+              </RowItem>
+            ))}
+          </Row>
+        )}
+        {data.recentlyAdded.length > 0 && (
+          <Row id="recently-added" title="Recently Added" kicker="New in the library">
+            {data.recentlyAdded.map((title, index) => (
+              <RowItem key={title.id}>
+                <PosterCard title={title} priority={index < 2 && !current && !data.featured} />
+              </RowItem>
+            ))}
+          </Row>
+        )}
+        {data.newEpisodes.length > 0 && (
+          <Row id="new-episodes" title="New Episodes" kicker="Just released" variant="landscape">
+            {data.newEpisodes.map((episode) => (
+              <RowItem key={episode.id}>
+                <EpisodeCard episode={episode} />
+              </RowItem>
+            ))}
+          </Row>
+        )}
         {data.rows
           .filter((row) => row.titles.length > 0)
           .map((row) => (
@@ -153,9 +246,10 @@ export default function HomePage() {
               key={row.id}
               id={row.id}
               title={row.name}
+              kicker="The collection"
               action={
-                <Link className="row__see-all" to={`/browse?type=${row.id === 'movies' ? 'movie' : 'series'}`}>
-                  See All
+                <Link className="row__see-all" to={`/browse?type=${row.id === 'films' ? 'movie' : 'series'}`}>
+                  See all {row.name.toLowerCase()}
                 </Link>
               }
             >

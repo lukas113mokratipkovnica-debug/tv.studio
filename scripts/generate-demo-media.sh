@@ -4,16 +4,23 @@
 # are fast and never touch your own titles, accounts, or analytics.
 #
 # Usage (from the repository root): ./scripts/generate-demo-media.sh
+#   --media-only   only render the files (used by the Dockerfile; no import, no API needed)
+# DEMO_BUILD_DIR overrides the output folder (default var/demo-build).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-BUILD="$ROOT/var/demo-build"
+BUILD="${DEMO_BUILD_DIR:-$ROOT/var/demo-build}"
 API="$ROOT/server/build/milf-studios-api"
+MEDIA_ONLY=false
+[ "${1:-}" = "--media-only" ] && MEDIA_ONLY=true
 
 for tool in ffmpeg ffprobe; do
   command -v "$tool" >/dev/null 2>&1 || { echo "Error: $tool is required. Install it with: sudo apt-get install -y ffmpeg" >&2; exit 1; }
 done
-[ -x "$API" ] || { echo "Error: build the API first (./scripts/bootstrap.sh does this)." >&2; exit 1; }
+if [ "$MEDIA_ONLY" = false ] && [ ! -x "$API" ]; then
+  echo "Error: build the API first (./scripts/bootstrap.sh does this)." >&2
+  exit 1
+fi
 
 find_font() {
   local pattern="$1" fallback
@@ -122,6 +129,10 @@ make_video "$D/s01e02.mp4" 30 0x10262a 0x2a6b5a linear "Quiet Hours" "Episode 2:
 make_image "$D/poster.jpg" 1000 1500 0x2a2410 0x6b5a2a linear "Quiet Hours" "Midnight to dawn"
 make_image "$D/backdrop.jpg" 1920 1080 0x7b6a3a 0xe8c87a linear "" "" 0x2a2410
 
+if [ "$MEDIA_ONLY" = true ]; then
+  echo "Demo media rendered in $BUILD."
+  exit 0
+fi
 for id in the-glass-harbor midnight-orchard paper-lanterns northbound-signal quiet-hours; do
   "$API" import "$BUILD/$id"
 done

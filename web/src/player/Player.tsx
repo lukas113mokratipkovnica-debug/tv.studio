@@ -5,6 +5,7 @@ import type Hls from 'hls.js';
 import { episodeCode, watchPath, type MediaSource, type PlaybackInfo } from '../api';
 import { Icon } from '../components/Icon';
 import { formatClock } from '../lib/format';
+import { afterIntro } from '../lib/intro';
 import { resumePosition, saveProgress } from '../lib/progress';
 import { HEARTBEAT_INTERVAL_MS, PlaybackReporter } from './analytics';
 
@@ -178,6 +179,7 @@ export function Player({
     const video = videoRef.current;
     if (!video) return;
     let cancelled = false;
+    let cancelIntroWait = () => {};
     const reporter = new PlaybackReporter(titleId, episodeId);
     reporterRef.current = reporter;
     startedRef.current = false;
@@ -192,12 +194,16 @@ export function Player({
         video.currentTime = startAt;
         if (fromProgress && attempt === 0) setResumedAt(startAt);
       }
-      video.play().catch((err: unknown) => {
+      // Autoplay waits for the first-visit intro to finish (immediate otherwise).
+      cancelIntroWait = afterIntro(() => {
         if (cancelled) return;
-        if (err instanceof DOMException && err.name === 'NotAllowedError') {
-          setStatus('needs-gesture');
-          setBuffering(false);
-        }
+        video.play().catch((err: unknown) => {
+          if (cancelled) return;
+          if (err instanceof DOMException && err.name === 'NotAllowedError') {
+            setStatus('needs-gesture');
+            setBuffering(false);
+          }
+        });
       });
     };
     video.addEventListener('loadedmetadata', onLoadedMetadata);
@@ -246,6 +252,7 @@ export function Player({
 
     return () => {
       cancelled = true;
+      cancelIntroWait();
       video.removeEventListener('loadedmetadata', onLoadedMetadata);
       stopHeartbeat();
       if (startedRef.current && !video.paused && !video.ended) reporter.send('pause', {}, true);

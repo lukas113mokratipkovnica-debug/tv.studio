@@ -8,8 +8,8 @@ export const POSTER_SIZES = '(min-width: 1200px) 200px, (min-width: 768px) 180px
 export function PosterCard({ title, priority = false }: { title: TitleSummary; priority?: boolean }) {
   const meta =
     title.kind === 'movie'
-      ? `${title.year} · Movie · ${title.maturityRating}`
-      : `${title.year} · ${title.seasonCount === 1 ? '1 season' : `${title.seasonCount ?? 0} seasons`} · ${title.maturityRating}`;
+      ? `Film · ${title.year}`
+      : `Series · ${title.seasonCount === 1 ? '1 season' : `${title.seasonCount ?? 0} seasons`}`;
   return (
     <Link to={`/title/${encodeURIComponent(title.id)}`} className="poster-card" data-testid="poster-card" data-title-id={title.id}>
       <span className="poster-card__frame">

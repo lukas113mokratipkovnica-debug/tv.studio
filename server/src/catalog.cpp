@@ -195,8 +195,8 @@ json catalog_home(Database& db, std::int64_t now) {
           {"recentlyAdded", recent},
           {"newEpisodes", new_episodes(db, now)},
           {"rows",
-           json::array({{{"id", "movies"}, {"name", "Films"}, {"titles", list_kind(db, "movie", 24)}},
-                        {{"id", "tv-shows"}, {"name", "Series"}, {"titles", list_kind(db, "series", 24)}}})}};
+           json::array({{{"id", "films"}, {"name", "Films"}, {"titles", list_kind(db, "movie", 24)}},
+                        {{"id", "series"}, {"name", "Series"}, {"titles", list_kind(db, "series", 24)}}})}};
 }
 
 json catalog_list(Database& db, const TitleQuery& query) {

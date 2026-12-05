@@ -105,6 +105,9 @@ std::string origin_of(const std::string& url) {
 
 std::vector<std::string> Config::allowed_origins() const {
   std::vector<std::string> origins{origin_of(app_public_url)};
+  if (!render_external_url.empty() && origin_of(render_external_url) != origins.front()) {
+    origins.push_back(origin_of(render_external_url));
+  }
   if (!is_production()) {
     for (const auto* host : {"127.0.0.1", "localhost"}) {
       for (const int port : {web_port, 4173}) {
@@ -131,7 +134,16 @@ Config load_config() {
 
   c.app_name = get("APP_NAME", c.app_name);
   c.app_env = get("APP_ENV", c.app_env);
-  c.app_public_url = get("APP_PUBLIC_URL", c.app_public_url);
+  c.render_external_url = get("RENDER_EXTERNAL_URL", "");
+  while (!c.render_external_url.empty() && c.render_external_url.back() == '/') c.render_external_url.pop_back();
+  {
+    const auto url = get("APP_PUBLIC_URL", "");
+    if (!url.empty()) {
+      c.app_public_url = url;
+    } else if (!c.render_external_url.empty()) {
+      c.app_public_url = c.render_external_url;
+    }
+  }
   c.bind_address = get("BIND_ADDRESS", c.bind_address);
   c.web_port = to_int("WEB_PORT", get("WEB_PORT", "5173"));
   // Hosting platforms such as Render provide the port in PORT.

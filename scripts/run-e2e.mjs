@@ -36,6 +36,9 @@ const env = {
   BIND_ADDRESS: '127.0.0.1',
   TRUST_PROXY: 'true',
   LOG_LEVEL: 'warn',
+  // The daily catalog check never runs on its own during tests; retries are immediate.
+  DISCOVERY_SCHEDULE_ENABLED: 'false',
+  DISCOVERY_RETRY_BASE_MS: '0',
 };
 
 function run(command, args, options = {}) {

@@ -55,7 +55,7 @@ function Notice({ text }: { text: string }) {
 
 // ---- Sources ---------------------------------------------------------------------------
 
-function SourcesEditor({
+export function SourcesEditor({
   titleId,
   episodeId,
   sources,

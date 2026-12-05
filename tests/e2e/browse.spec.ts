@@ -3,26 +3,28 @@ import { expect, test } from '@playwright/test';
 import { noHorizontalScroll, waitForPlayback } from './helpers';
 
 test.describe('Browsing', () => {
-  test('home page shows the featured title, Movies, and TV Shows', async ({ page }) => {
+  test('home page shows the featured title, Films, and Series', async ({ page }) => {
     await page.goto('/');
     await expect(page).toHaveTitle('MILF Studios');
     expect(await page.getAttribute('html', 'lang')).toBe('en-US');
     const hero = page.getByTestId('hero');
     await expect(hero.getByRole('heading', { level: 1 })).toHaveText('The Glass Harbor');
     await expect(hero.getByText(/abandoned harbor/)).toBeVisible();
-    await expect(page.getByTestId('watch-now')).toHaveText(/Watch Now/);
-    await expect(page.getByRole('heading', { name: 'Movies' })).toBeVisible();
-    await expect(page.getByRole('heading', { name: 'TV Shows' })).toBeVisible();
+    await expect(page.getByTestId('watch-now')).toHaveText(/Watch Movie/);
+    await expect(page.getByTestId('browse-path')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Films', exact: true })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Series', exact: true })).toBeVisible();
     // No playback history yet, so no Continue Watching row.
     await expect(page.getByTestId('row-continue-watching')).toHaveCount(0);
-    await expect(page.getByText('Developed by Lucas Advanced Technologies')).toBeVisible();
+    await expect(page.getByText('Developed by Lucas Advanced Technologies', { exact: true })).toBeVisible();
+    await expect(page.getByText('Special credits to MILF COMMUNITY', { exact: true })).toBeVisible();
   });
 
   test('images reserve space, the featured image loads first, and posters lazy-load', async ({ page }) => {
     await page.goto('/');
-    const heroImage = page.locator('.hero__image');
+    const heroImage = page.locator('.stage__image');
     await expect(heroImage).toHaveAttribute('fetchpriority', 'high');
-    await expect(heroImage).toHaveAttribute('loading', 'eager');
+    expect(await heroImage.getAttribute('loading')).not.toBe('lazy');
     await expect(heroImage).toHaveAttribute('srcset', /1920w/);
     const poster = page.locator('.poster-card__image').first();
     await expect(poster).toHaveAttribute('loading', 'lazy');
@@ -75,16 +77,16 @@ test.describe('Browsing', () => {
     await expect(page.getByTestId('result-count')).toHaveText('2 titles');
   });
 
-  test('header navigation opens Movies and TV Shows', async ({ page }) => {
+  test('header navigation opens Films and Series', async ({ page }) => {
     await page.goto('/');
     const nav = page.getByRole('navigation', { name: 'Main', exact: true });
-    await expect(nav.getByRole('link', { name: 'Home' })).toHaveAttribute('aria-current', 'page');
-    await nav.getByRole('link', { name: 'TV Shows' }).click();
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText('TV Shows');
-    await expect(nav.getByRole('link', { name: 'TV Shows' })).toHaveAttribute('aria-current', 'page');
-    await expect(nav.getByRole('link', { name: 'Movies' })).not.toHaveAttribute('aria-current', 'page');
-    await nav.getByRole('link', { name: 'Movies' }).click();
-    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Movies');
+    await expect(nav.locator('[aria-current="page"]')).toHaveCount(0);
+    await page.getByTestId('nav-series').click();
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Series');
+    await expect(page.getByTestId('nav-series')).toHaveAttribute('aria-current', 'page');
+    await expect(page.getByTestId('nav-films')).not.toHaveAttribute('aria-current', 'page');
+    await page.getByTestId('nav-films').click();
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Films');
     // Private Access is never linked from public pages.
     for (const path of ['/', '/browse', '/search', '/title/northbound-signal']) {
       await page.goto(path);
@@ -95,12 +97,12 @@ test.describe('Browsing', () => {
 
   test('rows support keyboard navigation', async ({ page }) => {
     await page.goto('/');
-    const first = page.getByTestId('row-movies').getByTestId('poster-card').first();
+    const first = page.getByTestId('row-films').getByTestId('poster-card').first();
     await first.focus();
     await page.keyboard.press('ArrowRight');
-    await expect(page.getByTestId('row-movies').getByTestId('poster-card').nth(1)).toBeFocused();
+    await expect(page.getByTestId('row-films').getByTestId('poster-card').nth(1)).toBeFocused();
     await page.keyboard.press('End');
-    await expect(page.getByTestId('row-movies').getByTestId('poster-card').last()).toBeFocused();
+    await expect(page.getByTestId('row-films').getByTestId('poster-card').last()).toBeFocused();
     await page.keyboard.press('Home');
     await expect(first).toBeFocused();
     await page.keyboard.press('Enter');
@@ -113,16 +115,13 @@ test.describe('Browsing', () => {
     await expect(page.getByTestId('episode-link')).toHaveCount(2);
     await expect(page.getByTestId('episode-link').nth(1)).toContainText('2. The Relay Tower');
     await expect(page.getByTestId('play-button')).toHaveText(/Play S1:E1/);
-    await expect(page.getByTestId('info-card')).toContainText(/Ends at \d{1,2}:\d{2} (AM|PM)/);
+    await expect(page.getByTestId('play-detail')).toContainText('Static on the Line');
     await expect(page.getByTestId('season-select')).toHaveCount(0); // One season: shown as a label.
-    // Newest first reverses the list.
-    await page.getByRole('button', { name: 'Newest' }).click();
-    await expect(page.getByTestId('episode-link').first()).toContainText('2. The Relay Tower');
   });
 
   test('journey: home → search → movie details → playback', async ({ page }) => {
     await page.goto('/');
-    await page.getByRole('navigation', { name: 'Main', exact: true }).getByRole('link', { name: 'Search' }).click();
+    await page.getByTestId('nav-search').click();
     await expect(page).toHaveURL(/\/search$/);
     await expect(page.getByTestId('search-input')).toBeFocused();
     await page.getByTestId('search-input').fill('orchard');
@@ -130,7 +129,7 @@ test.describe('Browsing', () => {
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Results for “orchard”');
     await page.getByTestId('results').getByTestId('poster-card').first().click();
     await expect(page).toHaveURL(/\/title\/midnight-orchard$/);
-    await expect(page.getByTestId('play-button')).toHaveText(/Watch Now/);
+    await expect(page.getByTestId('play-button')).toHaveText(/Watch Movie/);
     await page.getByTestId('play-button').click();
     await expect(page).toHaveURL(/\/watch\/midnight-orchard$/);
     const first = await waitForPlayback(page, 1);

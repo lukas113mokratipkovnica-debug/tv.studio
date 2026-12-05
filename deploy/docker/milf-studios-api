@@ -4,16 +4,47 @@
 # Shell runs as root. The wrapper makes the data folder writable for the "milf" user and
 # always runs the real program as that user, so the server and console commands such as
 # set-owner-password create files with the same owner.
+#
+# First start only: when `serve` starts and the data folder has no database yet, it
+# creates one (migrations) and imports the demo catalog shipped in /app/demo, so a fresh
+# disk opens with playable titles. A marker file prevents a second import: titles you
+# later edit or delete stay that way. Set SEED_DEMO_CONTENT=false to start empty.
 set -eu
 real=/usr/local/lib/milf-studios/milf-studios-api
 data="${MILF_DATA_DIR:-/var/data}"
+db="${DATABASE_PATH:-$data/db/milf-studios.sqlite3}"
+marker="$data/.demo-seeded"
+
+as_milf() {
+  if [ "$(id -u)" = "0" ]; then
+    setpriv --reuid=milf --regid=milf --init-groups -- "$real" "$@"
+  else
+    "$real" "$@"
+  fi
+}
+
 if [ "$(id -u)" = "0" ]; then
   mkdir -p "$data"
   chown milf:milf "$data"
-  for dir in "$(dirname "${DATABASE_PATH:-$data/db/x}")" "${MEDIA_ROOT:-$data/media}"; do
+  for dir in "$(dirname "$db")" "${MEDIA_ROOT:-$data/media}"; do
     mkdir -p "$dir"
     chown milf:milf "$dir"
   done
+fi
+
+if [ "${1:-serve}" = "serve" ] && [ ! -e "$db" ] && [ ! -e "$marker" ] && [ "${SEED_DEMO_CONTENT:-true}" != "false" ] \
+   && [ -d /app/demo ]; then
+  echo "First start: creating the database and importing the demo catalog (one time)."
+  if as_milf migrate; then
+    for dir in /app/demo/*/; do
+      as_milf import "$dir" || echo "Warning: demo import failed for $dir; continuing." >&2
+    done
+  fi
+  : > "$marker"
+  if [ "$(id -u)" = "0" ]; then chown milf:milf "$marker"; fi
+fi
+
+if [ "$(id -u)" = "0" ]; then
   exec setpriv --reuid=milf --regid=milf --init-groups -- "$real" "$@"
 fi
 exec "$real" "$@"

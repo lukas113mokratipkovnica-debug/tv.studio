@@ -10,8 +10,8 @@ import { useAsync, useDocumentTitle } from '../lib/useAsync';
 
 const TYPES = [
   { value: '', label: 'All' },
-  { value: 'movie', label: 'Movies' },
-  { value: 'series', label: 'TV Shows' },
+  { value: 'movie', label: 'Films' },
+  { value: 'series', label: 'Series' },
 ] as const;
 
 export default function BrowsePage({ mode = 'browse' }: { mode?: 'browse' | 'search' }) {
@@ -26,7 +26,7 @@ export default function BrowsePage({ mode = 'browse' }: { mode?: 'browse' | 'sea
   const genreId = useId();
   const sortId = useId();
 
-  useDocumentTitle(mode === 'search' ? 'Search' : type === 'movie' ? 'Movies' : type === 'series' ? 'TV Shows' : 'Browse');
+  useDocumentTitle(mode === 'search' ? 'Search' : type === 'movie' ? 'Films' : type === 'series' ? 'Series' : 'Browse');
 
   // The search page puts the cursor in the box on desktop (not on touch, where it would open the keyboard).
   useEffect(() => {
@@ -56,7 +56,7 @@ export default function BrowsePage({ mode = 'browse' }: { mode?: 'browse' | 'sea
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft]);
 
-  const heading = mode === 'search' ? (q ? `Results for “${q}”` : 'Search') : type === 'movie' ? 'Movies' : type === 'series' ? 'TV Shows' : 'All titles';
+  const heading = mode === 'search' ? (q ? `Results for “${q}”` : 'Search') : type === 'movie' ? 'Films' : type === 'series' ? 'Series' : 'All titles';
 
   return (
     <div className={`page browse browse--${mode}`}>

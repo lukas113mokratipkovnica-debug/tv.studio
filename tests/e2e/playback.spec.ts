@@ -114,25 +114,35 @@ test.describe('Playback', () => {
     await clickControl(page, 'play-pause');
     const leftAt = await videoTime(page);
     await page.goto('/');
-    const card = page.getByTestId('row-continue-watching').getByTestId('continue-card');
-    await expect(card).toHaveCount(1);
-    await expect(card).toContainText('The Glass Harbor');
+    // The most recent title is the resume stage at the top (Continue Watching lists older ones).
+    const hero = page.getByTestId('hero');
+    await expect(hero).toContainText('The Glass Harbor');
+    await expect(hero).toContainText(/Stopped at 0:0\d of /);
+    await expect(page.getByTestId('row-continue-watching')).toHaveCount(0);
     await expect(page.getByTestId('watch-now')).toHaveText(/Resume/);
-    await card.getByRole('link').click();
+    await page.getByTestId('watch-now').click();
     await expect(page.getByTestId('resume-notice')).toContainText('Resumed at 0:0');
     const resumed = await waitForPlayback(page, leftAt - 1);
     expect(resumed).toBeGreaterThanOrEqual(leftAt - 1);
     await page.reload();
     await expect(page.getByTestId('resume-notice')).toBeVisible();
-    // The card can be removed.
+    // After watching something else, the older title moves to the Continue Watching
+    // row, where it can be removed.
+    await page.goto('/watch/paper-lanterns');
+    await waitForPlayback(page, 2);
+    await clickControl(page, 'play-pause');
     await page.goto('/');
+    await expect(page.getByTestId('hero')).toContainText('Paper Lanterns');
+    const card = page.getByTestId('row-continue-watching').getByTestId('continue-card');
+    await expect(card).toHaveCount(1);
+    await expect(card).toContainText('The Glass Harbor');
     await card.getByRole('button', { name: /Remove The Glass Harbor/ }).click();
     await expect(page.getByTestId('row-continue-watching')).toHaveCount(0);
   });
 
   test('journey: TV show → season → episode → next episode changes the media', async ({ page }) => {
     await page.goto('/');
-    await page.getByTestId('row-tv-shows').getByTestId('poster-card').first().click();
+    await page.getByTestId('row-series').getByTestId('poster-card').first().click();
     await expect(page).toHaveURL(/\/title\/northbound-signal$/);
     await page.getByTestId('episode-link').first().click();
     await expect(page.getByTestId('episode-label')).toHaveText('S1:E1 Static on the Line');
@@ -167,7 +177,7 @@ test.describe('Playback', () => {
     await expect(page.getByTestId('up-next')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('up-next')).toContainText('S1:E2 The Relay Tower');
     await page.goto('/title/northbound-signal');
-    await expect(page.getByTestId('play-button')).toHaveText(/Next Episode S1:E2/);
+    await expect(page.getByTestId('play-button')).toHaveText(/Play Next Episode\s*S1:E2/);
     await page.getByTestId('play-button').click();
     await expect(page.getByTestId('episode-label')).toHaveText('S1:E2 The Relay Tower');
     await waitForPlayback(page, 1);

@@ -8,6 +8,8 @@ interface Props {
   children: ReactNode;
   variant?: 'poster' | 'landscape';
   action?: ReactNode;
+  /** Small label above the shelf title. */
+  kicker?: string;
 }
 
 /**
@@ -15,7 +17,7 @@ interface Props {
  * with the Left/Right arrow keys (Home/End jump to the ends); mouse users can also use
  * the arrow buttons.
  */
-export function Row({ id, title, children, variant = 'poster', action }: Props) {
+export function Row({ id, title, children, variant = 'poster', action, kicker }: Props) {
   const trackRef = useRef<HTMLDivElement>(null);
   const headingId = `row-${id}`;
 
@@ -47,9 +49,12 @@ export function Row({ id, title, children, variant = 'poster', action }: Props) 
   return (
     <section className={`row row--${variant}`} aria-labelledby={headingId} data-testid={`row-${id}`}>
       <div className="row__header">
-        <h2 className="row__title" id={headingId}>
-          {title}
-        </h2>
+        <div className="row__heading">
+          {kicker && <p className="kicker">{kicker}</p>}
+          <h2 className="row__title" id={headingId}>
+            {title}
+          </h2>
+        </div>
         <div className="row__controls">
           {action}
           <button type="button" className="icon-button" onClick={() => scrollBy(-1)} aria-label={`Scroll ${title} left`}>

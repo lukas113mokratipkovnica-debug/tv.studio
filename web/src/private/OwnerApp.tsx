@@ -11,12 +11,14 @@ import { Card, ConfirmDialog, Empty, formatBytes, formatUptime, InlineError, Sta
 import { WatchTimeChart } from './WatchTimeChart';
 
 const CatalogManager = lazy(() => import('./CatalogManager'));
+const CatalogSync = lazy(() => import('./CatalogSync'));
 
 const TABS = [
   { id: 'overview', label: 'Overview' },
   { id: 'analytics', label: 'Analytics' },
   { id: 'reports', label: 'Reports' },
   { id: 'catalog', label: 'Catalog' },
+  { id: 'sync', label: 'Catalog Sync' },
   { id: 'activity', label: 'Activity' },
 ] as const;
 type Tab = (typeof TABS)[number]['id'];
@@ -213,7 +215,7 @@ function Analytics() {
                     {data.topTitles.map((t) => (
                       <tr key={t.titleId}>
                         <td>{t.name}</td>
-                        <td>{t.kind === 'series' ? 'TV show' : 'Movie'}</td>
+                        <td>{t.kind === 'series' ? 'Series' : 'Film'}</td>
                         <td className="num">{formatHours(t.hoursWatched)}</td>
                         <td className="num">{formatInteger(t.playbackStarts)}</td>
                       </tr>
@@ -255,6 +257,24 @@ const ACTION_LABELS: Record<string, string> = {
   'artwork.uploaded': 'Uploaded artwork',
   'artwork.linked': 'Linked artwork URL',
   'artwork.removed': 'Removed artwork',
+  'episode.published': 'Published episode',
+  'episode.unpublished': 'Unpublished episode',
+  'discovery.run_requested': 'Ran catalog check',
+  'discovery.csv_imported': 'Imported catalog CSV',
+  'discovery.source_changed': 'Changed catalog source',
+  'discovery.schedule_paused': 'Paused daily catalog check',
+  'discovery.schedule_resumed': 'Resumed daily catalog check',
+  'discovery.edited': 'Edited candidate',
+  'discovery.dismissed': 'Dismissed candidate',
+  'discovery.restored': 'Restored candidate',
+  'discovery.matched': 'Matched candidate',
+  'discovery.drafted': 'Created draft from candidate',
+  'discovery.published': 'Published candidate',
+  'discovery.flagged': 'Flagged a mismatch',
+  'discovery.flag_resolved': 'Resolved mismatch report',
+  'publication.rights_confirmed': 'Confirmed streaming permission',
+  'publication.rights_withdrawn': 'Withdrew streaming permission',
+  'publication.playback_checked': 'Passed playback check',
 };
 
 function Activity() {
@@ -270,6 +290,7 @@ function Activity() {
           <option value="owner">Owner</option>
           <option value="moderator">Moderator</option>
           <option value="console">Server console</option>
+          <option value="system">Scheduler</option>
         </select>
       }
     >
@@ -296,7 +317,7 @@ function Activity() {
               {data.items.map((e) => (
                 <tr key={e.id}>
                   <td>{formatTimestamp(e.at)}</td>
-                  <td>{e.role === 'console' ? 'Server console' : e.role === 'owner' ? 'Owner' : 'Moderator'}</td>
+                  <td>{e.role === 'console' ? 'Server console' : e.role === 'system' ? 'Scheduler' : e.role === 'owner' ? 'Owner' : 'Moderator'}</td>
                   <td>
                     <code>{e.auditId}</code>
                   </td>
@@ -372,6 +393,11 @@ export default function OwnerApp() {
           {tab === 'catalog' && (
             <Suspense fallback={<Loading label="Loading catalog…" />}>
               <CatalogManager />
+            </Suspense>
+          )}
+          {tab === 'sync' && (
+            <Suspense fallback={<Loading label="Loading Catalog Sync…" />}>
+              <CatalogSync />
             </Suspense>
           )}
           {tab === 'activity' && <Activity />}

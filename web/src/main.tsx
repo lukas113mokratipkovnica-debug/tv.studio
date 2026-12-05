@@ -4,6 +4,8 @@ import { createBrowserRouter, RouterProvider } from 'react-router';
 
 import { Layout } from './components/Layout';
 import { Loading } from './components/Status';
+import { endIntro, startIntroIfEligible } from './lib/intro';
+import { prefetchFromLocation } from './lib/prefetch';
 import HomePage from './pages/HomePage';
 import './styles.css';
 
@@ -17,6 +19,13 @@ const WatchPage = lazy(() => import('./pages/WatchPage'));
 const OwnerApp = lazy(() => import('./private/OwnerApp'));
 const ModeratorApp = lazy(() => import('./private/ModeratorApp'));
 const AccessEntry = lazy(() => import('./private/AccessEntry'));
+
+// First public visit only: checks localStorage before anything renders, so returning
+// visitors never see the overlay or download the intro chunk.
+startIntroIfEligible();
+
+// A direct visit to /watch requests its video data while the player code downloads.
+prefetchFromLocation(window.location);
 
 const deferred = (node: ReactNode) => <Suspense fallback={<Loading />}>{node}</Suspense>;
 
@@ -40,6 +49,17 @@ const router = createBrowserRouter([
   { path: '/moderator', element: deferred(<ModeratorApp />) },
   { path: '/admin', element: deferred(<AccessEntry />) },
 ]);
+
+// Any navigation ends the intro (the page underneath is inert, so this is a history
+// navigation such as Back).
+{
+  let path = window.location.pathname + window.location.search;
+  router.subscribe((state) => {
+    const next = state.location.pathname + state.location.search;
+    if (next !== path) endIntro('navigation');
+    path = next;
+  });
+}
 
 const root = document.getElementById('root');
 if (!root) throw new Error('Missing #root element.');

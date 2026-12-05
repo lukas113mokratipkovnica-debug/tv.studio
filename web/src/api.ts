@@ -25,6 +25,22 @@ export interface TitleSummary {
   runtimeMinutes?: number;
   seasonCount?: number;
   episodeCount?: number;
+  /** When the title was published (ms since epoch); null for older library entries. */
+  publishedAt?: number | null;
+}
+
+/** A recently published episode of a published series (home "New Episodes" shelf). */
+export interface NewEpisode {
+  titleId: string;
+  titleName: string;
+  id: string;
+  season: number;
+  episode: number;
+  name: string;
+  runtimeMinutes: number;
+  runtimeSeconds: number;
+  still: Artwork | null;
+  publishedAt: number;
 }
 
 export interface Episode {
@@ -47,6 +63,9 @@ export interface TitleDetail extends TitleSummary {
 
 export interface HomeData {
   featured: TitleSummary | null;
+  /** Playable titles by publication date, newest first (last 90 days). */
+  recentlyAdded: TitleSummary[];
+  newEpisodes: NewEpisode[];
   rows: { id: string; name: string; titles: TitleSummary[] }[];
 }
 

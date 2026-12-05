@@ -12,6 +12,9 @@ struct Config {
   std::string app_name = "MILF Studios";
   std::string app_env = "development";
   std::string app_public_url = "http://127.0.0.1:5173";
+  // Render sets RENDER_EXTERNAL_URL (https://<service>.onrender.com). It is used when
+  // APP_PUBLIC_URL is empty, and stays an accepted sign-in origin after a custom domain.
+  std::string render_external_url;
   std::string bind_address = "127.0.0.1";
   int web_port = 5173;
   int api_port = 8080;

@@ -7,7 +7,8 @@ import { Icon } from '../components/Icon';
 import { POSTER_SIZES } from '../components/PosterCard';
 import { EmptyState, ErrorState, Loading } from '../components/Status';
 import { formatRuntime } from '../lib/format';
-import { detailTarget, endsAt } from '../lib/playTarget';
+import { detailTarget } from '../lib/playTarget';
+import { prefetchPlayback, prefetchWatchChunk } from '../lib/prefetch';
 import { getProgress, isFinished, latestEpisode, subscribeProgress } from '../lib/progress';
 import { useAsync, useDocumentTitle } from '../lib/useAsync';
 
@@ -21,45 +22,47 @@ function EpisodeCard({ titleId, episode, isTarget }: { titleId: string; episode:
   const progress = getProgress(titleId, episode.id);
   const finished = progress && isFinished(progress);
   const percent = progress && progress.duration > 0 ? Math.min(100, Math.round((progress.position / progress.duration) * 100)) : 0;
+  const state = finished ? 'Watched' : isTarget ? (percent > 0 ? 'In progress' : 'Up next') : '';
   const body = (
     <>
-      <span className="episode-card__frame">
-        <Artwork image={episode.still} alt="" sizes="(min-width: 1024px) 300px, (min-width: 640px) 45vw, 92vw" className="episode-card__image" fallbackLabel={`Episode ${episode.episode}`} />
-        <span className="badge-overlay">E{episode.episode}</span>
-        <span className="duration-chip">{episode.available ? formatRuntime(episode.runtimeMinutes) : 'Coming soon'}</span>
-        {episode.available && (
-          <span className="episode-card__play" aria-hidden="true">
-            <Icon name="play" size={22} />
-          </span>
-        )}
+      <span className="episode-row__still">
+        <Artwork image={episode.still} alt="" sizes="(min-width: 900px) 220px, 34vw" fallbackLabel={`Episode ${episode.episode}`} />
         {percent > 0 && !finished && (
-          <span className="progress-bar" aria-hidden="true">
-            <span className="progress-bar__fill" style={{ width: `${percent}%` }} />
+          <span className="progress-line" aria-hidden="true">
+            <span className="progress-line__fill" style={{ width: `${percent}%` }} />
           </span>
         )}
       </span>
-      <span className="episode-card__body">
-        <span className="episode-card__name">
-          {episode.episode}. {episode.name}
-          {finished && (
-            <span className="watched-tag">
-              <Icon name="check" size={14} /> Watched
+      <span className="episode-row__text">
+        <span className="episode-row__title">
+          <span className="episode-row__num">{episode.episode}.</span> <span className="episode-row__name">{episode.name}</span>
+        </span>
+        <span className="episode-row__meta">
+          {episode.available ? formatRuntime(episode.runtimeMinutes) : 'Not available yet'}
+          {state && (
+            <span className={`episode-row__state${finished ? '' : ' is-next'}`}>
+              {finished && <Icon name="check" size={14} />} {state}
             </span>
           )}
-          {isTarget && !finished && <span className="watched-tag watched-tag--next">{percent > 0 ? 'In progress' : 'Up next'}</span>}
         </span>
-        <span className="episode-card__synopsis">{episode.synopsis}</span>
+        <span className="episode-row__synopsis">{episode.synopsis}</span>
       </span>
     </>
   );
   return (
-    <li className="episode-card-item">
+    <li className="episode-row-item">
       {episode.available ? (
-        <Link to={watchPath(titleId, episode.id)} className="episode-card" data-testid="episode-link" data-episode-id={episode.id}>
+        <Link
+          to={watchPath(titleId, episode.id)}
+          className={`episode-row${isTarget ? ' is-target' : ''}`}
+          data-testid="episode-link"
+          data-episode-id={episode.id}
+          onPointerEnter={() => prefetchPlayback(titleId, episode.id)}
+        >
           {body}
         </Link>
       ) : (
-        <div className="episode-card is-unavailable" aria-disabled="true" data-testid="episode-unavailable" data-episode-id={episode.id}>
+        <div className="episode-row is-unavailable" aria-disabled="true" data-testid="episode-unavailable" data-episode-id={episode.id}>
           {body}
         </div>
       )}
@@ -84,7 +87,6 @@ function Synopsis({ text }: { text: string }) {
 
 function Episodes({ title, targetId }: { title: TitleDetail; targetId?: string }) {
   const [season, setSeason] = useState<number | undefined>(undefined);
-  const [order, setOrder] = useState<'oldest' | 'newest'>('oldest');
   const seasonId = useId();
 
   useEffect(() => {
@@ -96,7 +98,7 @@ function Episodes({ title, targetId }: { title: TitleDetail; targetId?: string }
 
   const current = title.seasons?.find((s) => s.season === season) ?? title.seasons?.[0];
   if (!title.seasons || !current) return null;
-  const list = order === 'oldest' ? current.episodes : [...current.episodes].reverse();
+  const list = current.episodes;
   return (
     <section className="episodes" aria-labelledby="episodes-heading">
       <div className="episodes__header">
@@ -109,7 +111,7 @@ function Episodes({ title, targetId }: { title: TitleDetail; targetId?: string }
               <label htmlFor={seasonId} className="visually-hidden">
                 Season
               </label>
-              <select id={seasonId} className="input input--pill" value={current.season} onChange={(event) => setSeason(Number(event.target.value))} data-testid="season-select">
+              <select id={seasonId} className="input" value={current.season} onChange={(event) => setSeason(Number(event.target.value))} data-testid="season-select">
                 {title.seasons.map((s) => (
                   <option key={s.season} value={s.season}>
                     Season {s.season} ({s.episodes.length} episodes)
@@ -118,18 +120,11 @@ function Episodes({ title, targetId }: { title: TitleDetail; targetId?: string }
               </select>
             </div>
           ) : (
-            <span className="chip">Season {current.season}</span>
+            <span className="episodes__season">Season {current.season}</span>
           )}
-          <div className="segmented segmented--small" role="group" aria-label="Episode order">
-            {(['oldest', 'newest'] as const).map((o) => (
-              <button key={o} type="button" className={`segmented__option${order === o ? ' is-selected' : ''}`} aria-pressed={order === o} onClick={() => setOrder(o)}>
-                {o === 'oldest' ? 'Oldest' : 'Newest'}
-              </button>
-            ))}
-          </div>
         </div>
       </div>
-      <ol className="episode-grid" data-testid="episode-list">
+      <ol className="episode-list" data-testid="episode-list">
         {list.map((episode) => (
           <EpisodeCard key={episode.id} titleId={title.id} episode={episode} isTarget={episode.id === targetId} />
         ))}
@@ -172,62 +167,81 @@ export default function TitlePage() {
   if (!title) return null;
 
   const target = detailTarget(title);
-  const runtimeText =
+  const facts = [
+    title.kind === 'movie' ? 'Film' : 'Series',
+    String(title.year),
     title.kind === 'movie'
       ? formatRuntime(title.runtimeMinutes ?? 0)
-      : `${title.seasonCount === 1 ? '1 season' : `${title.seasonCount} seasons`} · ${title.episodeCount ?? 0} episodes`;
+      : `${title.seasonCount === 1 ? '1 season' : `${title.seasonCount} seasons`}, ${title.episodeCount ?? 0} episodes`,
+    title.maturityRating,
+  ];
+  const warm = () => {
+    if (target.kind === 'unavailable') return;
+    prefetchWatchChunk();
+    prefetchPlayback(title.id, target.episode?.id);
+  };
 
   return (
     <article className="title-page" data-testid="title-page">
-      <div className="title-page__backdrop" aria-hidden="true">
-        <Artwork image={title.backdrop} alt="" sizes="100vw" className="title-page__backdrop-image" priority />
+      <PlaybackWarmup titleId={title.id} episodeId={target.episode?.id} enabled={target.kind !== 'unavailable'} />
+      <div className="title-page__art" aria-hidden="true">
+        <picture>
+          {title.backdrop || title.poster ? (
+            <img
+              src={(title.backdrop ?? title.poster)!.src}
+              srcSet={(title.backdrop ?? title.poster)!.srcSet || undefined}
+              sizes="100vw"
+              width={(title.backdrop ?? title.poster)!.width}
+              height={(title.backdrop ?? title.poster)!.height}
+              alt=""
+              fetchPriority="high"
+              decoding="async"
+              className="title-page__art-image"
+            />
+          ) : (
+            <span className="stage__blank" />
+          )}
+        </picture>
       </div>
       <div className="title-page__content">
         <div className="title-page__poster">
-          <Artwork image={title.poster} alt={`${title.name} poster`} sizes={POSTER_SIZES} shape="poster" fallbackLabel={title.name} priority />
+          <Artwork image={title.poster} alt={`${title.name} poster`} sizes={POSTER_SIZES} shape="poster" fallbackLabel={title.name} />
         </div>
         <div className="title-page__info">
-          <p className="eyebrow">{title.kind === 'movie' ? 'Movie' : 'TV show'}</p>
+          <p className="kicker">{title.kind === 'movie' ? 'Film' : 'Series'}</p>
           <h1 className="title-page__name">{title.name}</h1>
-          <p className="meta-row">
-            <span className="rating-badge">{title.maturityRating}</span>
-            <span>{title.year}</span>
-            <span>{runtimeText}</span>
-          </p>
-          <ul className="tags" aria-label="Genres">
-            {title.genres.map((g) => (
-              <li key={g}>
-                <Link className="tag" to={`/browse?genre=${encodeURIComponent(g)}`}>
-                  {g}
-                </Link>
-              </li>
-            ))}
-          </ul>
-          <div className="actions">
+          <p className="title-page__facts">{facts.join(' · ')}</p>
+          <div className="title-actions" data-testid="title-actions">
             {target.kind === 'unavailable' ? (
               <button type="button" className="button button--large" disabled data-testid="play-button">
                 {target.label}
               </button>
             ) : (
-              <Link to={target.path} className="button button--primary button--large" data-testid="play-button" data-kind={target.kind}>
+              <Link
+                to={target.path}
+                className="button button--play button--large"
+                data-testid="play-button"
+                data-kind={target.kind}
+                onPointerEnter={warm}
+                onFocus={warm}
+              >
                 <Icon name={target.kind === 'next' ? 'next' : 'play'} size={20} />
-                {target.label}
+                <span className="button__label">{target.label}</span>
+                {target.detail && <span className="button__detail" data-testid="play-detail">{target.detail}</span>}
               </Link>
             )}
           </div>
-          {target.detail && target.kind !== 'unavailable' && <p className="muted small play-detail">{target.detail}</p>}
           <Synopsis text={title.synopsis} />
-          {target.remainingSeconds !== undefined && target.remainingSeconds > 0 && (
-            <dl className="info-card" data-testid="info-card">
-              <div>
-                <dt>{title.kind === 'movie' ? 'Runtime' : 'Episode runtime'}</dt>
-                <dd>{formatRuntime(Math.max(1, Math.round((target.episode?.runtimeSeconds ?? (title.runtimeMinutes ?? 0) * 60) / 60)))}</dd>
-              </div>
-              <div>
-                <dt>{target.kind === 'resume' ? 'If you resume now' : 'If you start now'}</dt>
-                <dd>Ends at {endsAt(target.remainingSeconds)}</dd>
-              </div>
-            </dl>
+          {title.genres.length > 0 && (
+            <ul className="genre-list" aria-label="Genres">
+              {title.genres.map((g) => (
+                <li key={g}>
+                  <Link className="genre-link" to={`/browse?genre=${encodeURIComponent(g)}`}>
+                    {g}
+                  </Link>
+                </li>
+              ))}
+            </ul>
           )}
         </div>
       </div>
@@ -235,4 +249,23 @@ export default function TitlePage() {
       <Episodes title={title} targetId={target.episode?.id} />
     </article>
   );
+}
+
+/** Once the page has settled, fetch what "Play" needs so the video starts sooner. */
+function PlaybackWarmup({ titleId, episodeId, enabled }: { titleId: string; episodeId?: string; enabled: boolean }) {
+  useEffect(() => {
+    if (!enabled) return;
+    const start = () => {
+      prefetchWatchChunk();
+      prefetchPlayback(titleId, episodeId);
+    };
+    const w = window as Window & { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number; cancelIdleCallback?: (id: number) => void };
+    if (w.requestIdleCallback) {
+      const id = w.requestIdleCallback(start, { timeout: 1500 });
+      return () => w.cancelIdleCallback?.(id);
+    }
+    const id = window.setTimeout(start, 400);
+    return () => window.clearTimeout(id);
+  }, [titleId, episodeId, enabled]);
+  return null;
 }
