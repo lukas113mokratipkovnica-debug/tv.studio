@@ -125,8 +125,21 @@ export function latestEpisode(titleId: string): ProgressEntry | undefined {
   const entries = Object.values(read())
     .filter((e) => e.titleId === titleId && e.episodeId)
     .sort((a, b) => b.updatedAt - a.updatedAt);
-  // Skip episodes that were only opened for a moment after one that was really watched.
-  return entries.find((e) => e.upNext || e.position >= RESUME_MIN_SECONDS) ?? entries[0];
+  return entries.length ? meaningfulEntry(entries) : undefined;
+}
+
+/**
+ * Of one title's entries (newest first): the one genuinely watched last, skipping episodes
+ * only opened for a moment. When that one is finished, the next episode queued for it
+ * wins, even though the end credits kept the finished one's time moving.
+ */
+function meaningfulEntry(entries: ProgressEntry[]): ProgressEntry {
+  const watched = entries.find((e) => e.upNext || e.position >= RESUME_MIN_SECONDS) ?? entries[0];
+  if (!watched.upNext && isFinished(watched)) {
+    const queued = entries.find((e) => e.upNext);
+    if (queued) return queued;
+  }
+  return watched;
 }
 
 /** Resumable: watched past the first seconds and not finished. */
@@ -151,8 +164,7 @@ export function continueWatching(): ProgressEntry[] {
   const out: ProgressEntry[] = [];
   for (const entries of byTitle.values()) {
     const latest = entries[0];
-    // The last one genuinely watched (or queued), skipping episodes only opened briefly.
-    const meaningful = entries.find((e) => e.upNext || e.position >= RESUME_MIN_SECONDS) ?? latest;
+    const meaningful = meaningfulEntry(entries);
     if (isResumable(meaningful) || meaningful.upNext) out.push(meaningful);
     else if (!isFinished(latest)) out.push(latest); // Barely started, or only opened after a finished episode.
   }

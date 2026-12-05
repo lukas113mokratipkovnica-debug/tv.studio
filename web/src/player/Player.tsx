@@ -137,9 +137,12 @@ export function Player({
   const source = sources[sourceIndex];
 
   const persist = useCallback(
-    (force = false) => {
-      const video = videoRef.current;
-      if (!video || !startedRef.current) return;
+    // `element`: the video captured by an effect. On unmount React clears videoRef before
+    // effect cleanups run, so the save on leaving would otherwise find no video at all.
+    (force = false, element?: HTMLVideoElement | null) => {
+      const video = element ?? videoRef.current;
+      // Nothing loaded (HAVE_NOTHING): the element was just reset, its 0:00 is not a position.
+      if (!video || !startedRef.current || video.readyState === 0) return;
       const now = Date.now();
       if (!force && now - lastSaveRef.current < SAVE_EVERY_MS) return;
       lastSaveRef.current = now;
@@ -179,6 +182,9 @@ export function Player({
     [info, titleId, episodeId, next],
   );
 
+  const persistRef = useRef(persist);
+  persistRef.current = persist;
+
   const stopHeartbeat = () => {
     window.clearInterval(heartbeatRef.current);
     heartbeatRef.current = undefined;
@@ -216,8 +222,17 @@ export function Player({
     let cancelIntroWait = () => {};
     // One playback per film or episode on this page: a retry or reconnect reuses its ID,
     // so the server counts one start and credits watch time from one clock.
-    const reporter = reporterRef.current?.covers(titleId, episodeId) ? reporterRef.current : new PlaybackReporter(titleId, episodeId);
+    // This film or episode's own save; by cleanup time persistRef may already hold the next one's.
+    const saveThis = persistRef.current;
+    const same = reporterRef.current?.covers(titleId, episodeId) ?? false;
+    const reporter = same ? reporterRef.current! : new PlaybackReporter(titleId, episodeId);
     reporterRef.current = reporter;
+    if (!same) {
+      // Another film or episode in the same player: its own clock and queue.
+      queuedNextRef.current = false;
+      watchedAtRef.current = 0;
+      lastTimeRef.current = 0;
+    }
     startedRef.current = false;
     setStatus('loading');
     setBuffering(true);
@@ -292,6 +307,7 @@ export function Player({
       video.removeEventListener('loadedmetadata', onLoadedMetadata);
       stopHeartbeat();
       if (startedRef.current && !video.paused && !video.ended) reporter.send('pause', {}, true);
+      saveThis(true, video); // The last position, before the element is reset below.
       if (video.currentTime > 0) positionRef.current = video.currentTime;
       hlsRef.current?.destroy();
       hlsRef.current = null;
@@ -398,7 +414,7 @@ export function Player({
     video.addEventListener('error', onError);
     window.addEventListener('pagehide', onPageHide);
     return () => {
-      persist(true);
+      persist(true, video); // Usually already saved by the source cleanup above; harmless then.
       video.removeEventListener('playing', onPlaying);
       video.removeEventListener('pause', onPause);
       video.removeEventListener('ended', onEnded);

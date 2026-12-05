@@ -1207,7 +1207,8 @@ INSERT INTO episodes (id, title_id, season_number, episode_number, name, synopsi
   ('northbound-s01e03', 'northbound', 1, 3, 'Not Yet', 'Listed, no video yet.', 40, 0);
 )SQL");
   std::map<std::string, nlohmann::json> by_id;
-  for (const auto& item : catalog_list(*t.db, TitleQuery{})["items"]) by_id[item["id"].get<std::string>()] = item;
+  const auto list = catalog_list(*t.db, TitleQuery{});
+  for (const auto& item : list["items"]) by_id[item["id"].get<std::string>()] = item;
   EXPECT(by_id["glass-harbor"]["available"].get<bool>());
   EXPECT(!by_id["listed-only"]["available"].get<bool>());
   EXPECT(by_id["northbound"]["available"].get<bool>());
