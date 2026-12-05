@@ -1,8 +1,11 @@
 # MILF Studios
 
 A free streaming website for movies and TV shows. Visitors watch without an account;
-progress is saved on their own device. A hidden administrator dashboard shows live and
-historical viewing statistics.
+progress is saved on their own device. One hidden entrance (the **F** in the logo) opens
+**Private Access**: the password you enter decides whether you reach the **Owner Panel**
+(analytics, health, catalog management, sessions) or the **Moderator Panel** (live counts
+and the playback-problem queue). Private access is **disabled until you set a password**
+(see [Private Access Setup](#private-access-setup)).
 
 - Future production address: **https://tv.milf-studios.com**
 - Footer credit: **Developed by Lucas Advanced Technologies**
@@ -11,9 +14,10 @@ historical viewing statistics.
 | Part | Technology |
 |---|---|
 | Website | React 19, TypeScript, Vite 8 (folder `web/`) |
-| API and media server | C++20, CMake, cpp-httplib, SQLite, Argon2id (folder `server/`) |
+| API and media server | C++20, CMake, cpp-httplib, SQLite, Argon2id (folder `server/`); also serves the built website in production (`WEB_ROOT`) |
 | Video | HLS (native, or hls.js loaded on demand) and MP4, WebVTT captions |
 | Tests | C++ unit tests, Playwright functional tests, a Node.js load-test tool |
+| Hosting | Render (`render.yaml` + `Dockerfile`, one service with a persistent disk) or one Ubuntu server (nginx + systemd) |
 
 **Ports:** the website runs on **5173** and the API on **8080**. In development the
 website forwards `/api` and `/media` requests to the API, so your browser only ever
@@ -65,7 +69,7 @@ is `/home/user/tv.studio` in the workspace.
    Claude runs `npm run dev`. Expected result: the log shows
    `MILF Studios API listening on http://127.0.0.1:8080` and
    `MILF Studios is starting at http://127.0.0.1:5173`, and
-   `curl -s http://127.0.0.1:5173/api/health` prints `{"schemaVersion":1,"status":"ok"}`.
+   `curl -s http://127.0.0.1:5173/api/health` prints `{"schemaVersion":3,"status":"ok"}`.
 
 4. **Play the first movie.** Type:
 
@@ -76,16 +80,17 @@ is `/home/user/tv.studio` in the workspace.
    Expected result: Claude reports that "The Glass Harbor" is playing and the video time
    advances (for example, from 1 second to 4 seconds).
 
-5. **Create your administrator.** Type:
+5. **Turn on Private Access in the workspace (optional).** The chat has no hidden
+   prompt, so never type a real password into it. Instead, type:
 
    ```text
-   Run: printf '%s\n' 'YOUR-PASSWORD-HERE' | ./server/build/milf-studios-api create-admin --username owner --password-stdin
+   Create a random workspace-only owner password in var/run/workspace-owner-password (mode 600) and set it with set-owner-password --password-stdin, reading from that file.
    ```
 
-   Replace `YOUR-PASSWORD-HERE` with a password of at least 12 characters. Expected
-   result: `Administrator "owner" created.` (The chat transcript will contain this
-   password, so use a workspace-only password here and a different one in production.
-   On your own computer, use `npm run admin:create`, which hides what you type.)
+   Expected result: `The owner password is set. Every existing owner session has been
+   signed out.` The file is inside `var/` (ignored by Git) and exists only in this
+   temporary workspace. Use a different password on your own computer and in production,
+   set with the hidden prompt (see [Private Access Setup](#private-access-setup)).
 
 6. **See the pages.** Type:
 
@@ -93,8 +98,8 @@ is `/home/user/tv.studio` in the workspace.
    Run npm run screenshot and show me the screenshots.
    ```
 
-   Expected result: images of the home page, search, a title page, the player, the admin
-   sign-in page, and the phone layout, saved in `test-results/screenshots/`.
+   Expected result: images of the home page, browse, a title page, the player, the
+   Private Access page, and the phone layout, saved in `test-results/screenshots/`.
 
 7. **Run the tests (optional).** Type `Run npm test`. Expected result: the C++ tests
    report `0 failure(s)` and Playwright reports all tests passed.
@@ -159,8 +164,9 @@ This one script:
 5. applies database migrations (`var/data/milf-studios.sqlite3`),
 6. renders the demo videos and imports them (`var/media/`).
 
-Expected result: `==> Bootstrap complete`. You can run it again at any time, for example
-after pulling new code. It keeps your settings, administrators, database, and media.
+Expected result: `==> Bootstrap complete`, followed by the Private Access status
+(`Owner password: NOT SET` on a new installation). You can run it again at any time, for
+example after pulling new code. It keeps your settings, passwords, database, and media.
 
 To run a single step yourself: migrations are `npm run migrate`, and the demo titles are
 `./scripts/generate-demo-media.sh`.
@@ -180,31 +186,16 @@ MILF Studios is starting at http://127.0.0.1:5173  (API on port 8080). Press Ctr
 Open **http://127.0.0.1:5173** in your browser, click **Watch Now**, and the demo movie
 plays.
 
-### 2.5 Create the first administrator
+### 2.5 Set the private access passwords
 
 Open a **second** terminal in the `tv.studio` folder (the site keeps running in the
-first) and run:
+first) and follow steps 1 and 2 of [Private Access Setup](#private-access-setup)
+(`npm run access:owner`, then `npm run access:moderator`).
 
-```bash
-npm run admin:create
-```
+### 2.6 Open the Owner or Moderator Panel
 
-Type a username, then a password of at least 12 characters twice. Nothing is shown
-while you type the password; that is intentional. Expected result:
-`Administrator "<name>" created.`
-
-### 2.6 Open the hidden dashboard
-
-The header shows the logo **MILF Studios**. Only the letter **F** opens the dashboard:
-
-- with a mouse: **double-click the F**,
-- on a phone or tablet: **double-tap the F**,
-- with the keyboard: press <kbd>Tab</kbd> until the F is highlighted, then press
-  <kbd>Enter</kbd> or <kbd>Space</kbd>.
-
-A single click on F does nothing, and the other letters never open the dashboard. Sign in
-with the administrator you just created. Use **Sign Out** at the top right when you are
-done.
+Double-click (or double-tap) the **F** in the **MILF Studios** logo, type a password, and
+press **Continue**. Details: step 3 of [Private Access Setup](#private-access-setup).
 
 ### 2.7 Stop and restart
 
@@ -219,6 +210,180 @@ done.
 npx playwright install --with-deps chromium   # once, downloads the test browser
 npm test
 ```
+
+The tests start their own instance with a temporary database, temporary media, and
+random owner and moderator passwords that exist only in memory; your data is never used.
+
+---
+
+## Private Access Setup
+
+> **Private access ships disabled.** Until you set a password, the F opens the Private
+> Access dialog but no password works. Passwords are typed only into a hidden prompt on
+> the server. They never go in `.env`, command arguments, Git, the browser's storage, or
+> logs, and the database keeps only salted Argon2id hashes.
+
+**How it works.** There is one entrance and one password field. The server compares the
+password with both stored hashes and decides the role: the **owner password** opens the
+**Owner Panel** (`/owner`), and the **shared moderator password** opens the **Moderator
+Panel** (`/moderator`). A wrong password always gets the same message, and there is no
+role selector. Moderators share one password, so the activity log records the role plus
+a short, non-secret **session ID** (for example `MOD-7Q4KXP`) that ties actions to one
+sign-in. It **never identifies an individual moderator**.
+
+Where to run the commands below:
+
+| Where the site runs | Command prefix | Where you type it |
+|---|---|---|
+| Your computer (development) | `npm run access:owner`, `npm run access:moderator`, or `./server/build/milf-studios-api …` | A terminal in the `tv.studio` folder |
+| Ubuntu server (section 4) | `sudo -u milf /opt/milf-studios/server/build/milf-studios-api …` | An SSH session on the server |
+| Render (section 4.8) | `milf-studios-api …` | The service's **Shell** tab in the Render dashboard |
+
+Each command below is written for your computer; on a server, use that row's prefix
+instead of `./server/build/milf-studios-api`.
+
+### Step 1. Set your owner password privately
+
+```bash
+./server/build/milf-studios-api set-owner-password
+```
+
+Type a password of at least 12 characters (256 at most), press <kbd>Enter</kbd>, then
+type it again. Nothing appears while you type; that is intentional. Expected result:
+
+```text
+The owner password is set. Every existing owner session has been signed out.
+Open the private entrance by double-clicking (or double-tapping) the F in the MILF Studios logo.
+```
+
+The command refuses passwords given as an argument (`--password …`), and refuses a
+password identical to the moderator password.
+
+**Upgrading from the single-administrator version:** the database update keeps the
+oldest administrator's password as the owner password, so you can sign in with it at
+once. Old administrator sessions are signed out. Running Step 1 replaces it.
+
+### Step 2. Set the shared moderator password privately
+
+```bash
+./server/build/milf-studios-api set-moderator-password
+```
+
+Same prompt; it must differ from the owner password. Expected result:
+`The moderator password is set. Every existing moderator session has been signed out.`
+Give it to your moderators through a private channel (a password manager's sharing
+feature, not chat or email). Check both roles at any time:
+
+```bash
+./server/build/milf-studios-api access-status
+# Owner password:     set (changed 2026-12-05 09:12 UTC)
+# Moderator password: set (changed 2026-12-05 09:13 UTC)
+# Active sessions:    0 owner, 0 moderator
+```
+
+### Step 3. Open each panel through the F
+
+The header shows **MILF Studios**. Only the letter **F** is the entrance:
+
+- **Desktop:** double-click the **F**. Keyboard: press <kbd>Tab</kbd> until the F is
+  outlined, then press <kbd>Enter</kbd> or <kbd>Space</kbd>.
+- **iPhone (Safari):** double-tap the **F**. A single tap does nothing, and M, I, L, and
+  "Studios" never open it.
+- The **Private Access** dialog appears with one password field. Type the owner password
+  to reach the **Owner Panel**, or the moderator password for the **Moderator Panel**,
+  then press **Continue**. Safari and password managers can save it for this site.
+- **Sign Out** is at the top right of both panels. After signing out, the Back button
+  and reloading show "This session has ended", never the old data.
+
+A session lasts `SESSION_TTL_HOURS` (12 hours) and ends after `SESSION_IDLE_MINUTES`
+(120 minutes) without activity.
+
+### Step 4. Rotate either password and revoke sessions
+
+- **Rotate:** run Step 1 or Step 2 again. The new password works immediately, and every
+  open session of **that role only** ends; open tabs show "This session has ended" at
+  their next request. Reusing the current password of the other role is refused.
+- **Revoke all moderator sessions without changing the password:** in the Owner Panel,
+  **Overview → Access → Revoke All Moderator Sessions**, confirm, and the panel shows how
+  many sessions ended. From the server:
+  `./server/build/milf-studios-api revoke-sessions --role moderator` (or `owner`, or `all`).
+- **Turn a role off completely:**
+  `./server/build/milf-studios-api disable-access --role moderator` removes that
+  password and ends its sessions. Step 2 turns it back on.
+- Every change is recorded in **Owner Panel → Activity** (for example "Password set or
+  rotated", by "Server console").
+
+### Step 5. Recover owner access from the hosting console
+
+If you forget the owner password or suspect it leaked, open the server's console (SSH on
+your Ubuntu server, or **Render dashboard → your service → Shell**) and run Step 1 there:
+
+```bash
+milf-studios-api set-owner-password                              # Render Shell
+sudo -u milf /opt/milf-studios/server/build/milf-studios-api set-owner-password   # Ubuntu server
+```
+
+No email or reset link exists, so only someone with access to the server's console can
+recover the owner password. The command also signs out every owner session, which
+removes anyone who used the old password. If you are locked out by the sign-in limit
+(5 failed attempts per address, 200 overall, per 15 minutes), wait for the time shown in
+the message, or restart the service, which clears the limit.
+
+### Step 6. Verify that moderators cannot reach owner data or actions
+
+**In a browser:** sign in with the moderator password, then type `/owner` after the site
+address. You land on the Moderator Panel, which shows only live counts and the
+playback-problem queue: no analytics, catalog, sessions, passwords, or settings.
+
+**From a terminal** (on your computer, against your site; needs `curl` and `jq`). The
+password is read with a hidden prompt into a shell variable, never typed as an argument:
+
+```bash
+SITE=https://tv.milf-studios.com          # or http://127.0.0.1:5173 locally
+read -rsp 'Moderator password: ' PW; echo
+jq -n --arg p "$PW" '{password:$p}' | curl -s -c /tmp/mod.cookies -H 'Content-Type: application/json' \
+  --data-binary @- "$SITE/api/private/sign-in" | jq '{role, home}'
+unset PW
+curl -s -o /dev/null -w 'moderator queue:  %{http_code}\n' -b /tmp/mod.cookies "$SITE/api/ops/incidents"
+curl -s -o /dev/null -w 'owner analytics:  %{http_code}\n' -b /tmp/mod.cookies "$SITE/api/owner/stats"
+curl -s -o /dev/null -w 'owner catalog:    %{http_code}\n' -b /tmp/mod.cookies "$SITE/api/owner/titles"
+curl -s -o /dev/null -w 'signed out:       %{http_code}\n' "$SITE/api/ops/incidents"
+rm -f /tmp/mod.cookies
+```
+
+Expected result: `{"role": "moderator", "home": "/moderator"}`, then `200`, `403`,
+`403`, `401`. The automated tests check every route the same way
+(`tests/e2e/private.spec.ts`, "Server-side permissions").
+
+### Who can do what
+
+Enforced by the API on every request, not only hidden in the interface:
+
+| Capability | Signed out | Moderator | Owner |
+|---|---|---|---|
+| Watch, search, browse | Yes | Yes | Yes |
+| Live viewer counts, errors in the last hour | No (401) | Yes | Yes |
+| Playback-problem queue: see, acknowledge, resolve, add a note | No (401) | Yes (no viewer messages or internal IDs) | Yes (with details) |
+| Analytics, catalog health, system health | No (401) | No (403) | Yes |
+| Catalog: create, edit, sources, captions, artwork, publish, delete | No (401) | No (403) | Yes |
+| Activity log, session counts, revoke moderator sessions | No (401) | No (403) | Yes |
+| Passwords, logs, settings, secrets | Server console only | No | Server console only |
+
+### Security notes
+
+- **Why no passkeys:** passkeys bind a credential to one person's device, but this
+  design deliberately uses one shared moderator password and one owner password with a
+  server-console recovery path. Adding passkeys would need per-person enrollment and a
+  second recovery path; it is not implemented.
+- **Phishing risk of password-only access:** a look-alike site can capture a typed
+  password. Reduce it by letting a password manager fill the password (it refuses
+  look-alike domains), only typing it at `https://tv.milf-studios.com`, rotating at once
+  (Step 4) if it was entered anywhere else, and checking **Activity** for sign-ins you do
+  not recognize. Rotation immediately ends every session of that role.
+- Sessions are random 256-bit tokens stored only as hashes, in an `HttpOnly`,
+  `SameSite=Strict` cookie (`Secure` in production) limited to `/api`. Changes also need
+  a per-session CSRF token and an allowed `Origin`. Private responses are sent with
+  `Cache-Control: no-store`, so the Back button and shared caches never show old data.
 
 ---
 
@@ -242,7 +407,9 @@ Placeholders used in this README:
 | `APP_PUBLIC_URL` | `.env` | production (local default is correct) | `https://tv.milf-studios.com` | Your domain | No |
 | `BIND_ADDRESS` | `.env` | optional; leave `127.0.0.1` | `127.0.0.1` | Default | No |
 | `WEB_PORT` | `.env` | optional; leave `5173` | `5173` | Default | No |
-| `API_PORT` | `.env` | optional; leave `8080` (nginx and systemd files expect 8080) | `8080` | Default | No |
+| `API_PORT` | `.env` | optional; leave `8080` (nginx and systemd files expect 8080). If unset, `PORT` is used (Render sets `PORT`) | `8080` | Default | No |
+| `WEB_ROOT` | `.env` | production (empty in development, where Vite serves the site) | `/opt/milf-studios/dist` | The folder `npm run build:web` creates | No |
+| `MEDIA_ALLOWED_ORIGINS` | `.env` or Render environment | optional; only if you add video, artwork, or captions hosted on another HTTPS site | `https://cdn.example.com` | Your CDN's address (scheme and host only) | No |
 | `DATABASE_PATH` | `.env` | production (local default is correct) | `/var/lib/milf-studios/data/milf-studios.sqlite3` | Choose a folder that survives deployments | No |
 | `MEDIA_ROOT` | `.env` | production (local default is correct) | `/var/lib/milf-studios/media` | Same as above | No |
 | `COOKIE_SECURE` | `.env` | production: `true` (or `auto` with `APP_ENV=production`) | `true` | Type it | No |
@@ -252,8 +419,8 @@ Placeholders used in this README:
 | `LOG_LEVEL` | `.env` | optional; leave `info` (`debug` logs every request) | `info` | Default | No |
 | `DEMO_CONTENT` | `.env` | optional; `true` locally, `false` in production | `false` | Choose | No |
 | `APP_NAME`, `APP_CREDIT`, `APP_LOCALE`, `APP_TIMEZONE` | `.env` | never; reference values, leave unchanged (the site text is fixed to these) | `en-US`, `UTC` | Default | No |
-| Administrator username | `create-admin` prompt | local and production | `owner` | Choose one | No |
-| Administrator password | `create-admin` prompt (hidden input) | local and production | at least 12 characters | Your password manager | **Yes** |
+| Owner password | `set-owner-password` prompt (hidden input) | local and production | at least 12 characters | Your password manager | **Yes** |
+| Moderator password (shared) | `set-moderator-password` prompt (hidden input) | only if you have moderators | at least 12 characters, different from the owner password | Your password manager | **Yes** |
 | `<YOUR_REPOSITORY_URL>` | `git clone` command | own computer and production | `https://github.com/lukas113mokratipkovnica-debug/tv.studio.git` | GitHub, green **Code** button | No |
 | `<YOUR_SERVER_IP>` | DNS record at your domain registrar; `ssh` command | production | `203.0.113.10` | Hosting provider control panel | No |
 | DNS access for `milf-studios.com` | Your domain registrar's DNS page | production | A record `tv` → `<YOUR_SERVER_IP>` | Registrar account | Login is secret |
@@ -262,9 +429,9 @@ Placeholders used in this README:
 | GitHub deploy key (only if the repository is private) | Server: `/home/milf/.ssh/` and GitHub, **Settings → Deploy keys** | production | read-only key | `ssh-keygen -t ed25519` on the server | **Yes** |
 
 **Where real secrets belong.** MILF Studios needs no API keys or paid services. The only
-application secret is the administrator password: type it only into the hidden
-`create-admin` prompt. It is stored in the database as an Argon2id hash, never in `.env`
-and never in Git. Keep SSH keys in `~/.ssh/` (permissions `600`) on the machines that use
+application secrets are the owner and moderator passwords: type them only into the
+hidden `set-owner-password` / `set-moderator-password` prompts. They are stored in the
+database as Argon2id hashes, never in `.env`, command arguments, or Git. Keep SSH keys in `~/.ssh/` (permissions `600`) on the machines that use
 them. `.env` contains no secrets, but it is still ignored by Git (`.gitignore`), so each
 machine keeps its own copy. Production settings start from `.env.production.example`.
 
@@ -272,16 +439,17 @@ machine keeps its own copy. Production settings start from `.env.production.exam
 
 ## 4. Deploy tv.milf-studios.com
 
-This is one concrete path for later: **one Ubuntu 24.04 LTS server** (any provider; 2 CPU,
-2 GB RAM, and 40 GB disk is plenty to start), **nginx** for HTTPS and static files, a
+Two paths: **Render** (section 4.8: one Docker service with a persistent disk, no server
+to maintain) or **one Ubuntu 24.04 LTS server** (sections 4.1 to 4.7: any provider; 2 CPU,
+2 GB RAM, and 40 GB disk is plenty to start), with **nginx** for HTTPS and media, a
 **Let's Encrypt** certificate, and the API as a **systemd** service. Nothing here has been
 run against a live server or DNS: these are the steps for you to perform.
 
 ```text
-Visitor ──HTTPS 443──▶ nginx ──┬─ /            → /opt/milf-studios/dist (website files)
-                               ├─ /media/      → /var/lib/milf-studios/media (byte ranges)
-                               └─ /api/        → 127.0.0.1:8080 (C++ API, systemd)
-                                                   └─ /var/lib/milf-studios/data/*.sqlite3
+Visitor ──HTTPS 443──▶ nginx ──┬─ /media/      → /var/lib/milf-studios/media (byte ranges)
+                               └─ everything   → 127.0.0.1:8080 (C++ API, systemd)
+                                  else            ├─ website from /opt/milf-studios/dist (WEB_ROOT)
+                                                  └─ /var/lib/milf-studios/data/*.sqlite3
 ```
 
 ### 4.1 DNS
@@ -318,12 +486,13 @@ cd /opt/milf-studios
 sudo -u milf cp .env.production.example .env
 sudo -u milf ./scripts/bootstrap.sh
 sudo -u milf npm run build:web
-sudo -u milf ./server/build/milf-studios-api create-admin
+sudo -u milf ./server/build/milf-studios-api set-owner-password
+sudo -u milf ./server/build/milf-studios-api set-moderator-password   # only if you have moderators
 ```
 
-Expected results: `==> Bootstrap complete`; the web build ends with `✓ built`; the last
-command asks for a username and a hidden password and prints
-`Administrator "<name>" created.`
+Expected results: `==> Bootstrap complete`; the web build ends with
+`Compressed … assets`; each password command asks twice with hidden input and prints
+`The owner password is set.` (or `moderator`). See [Private Access Setup](#private-access-setup).
 
 ### 4.4 Start the API as a service
 
@@ -332,7 +501,7 @@ cp /opt/milf-studios/deploy/systemd/milf-studios-api.service /etc/systemd/system
 systemctl daemon-reload
 systemctl enable --now milf-studios-api
 systemctl status milf-studios-api --no-pager    # shows "active (running)"
-curl -s http://127.0.0.1:8080/api/health         # {"schemaVersion":1,"status":"ok"}
+curl -s http://127.0.0.1:8080/api/health         # {"schemaVersion":3,"status":"ok"}
 ```
 
 ### 4.5 nginx and HTTPS
@@ -352,19 +521,22 @@ it automatically (`systemctl list-timers | grep certbot` shows the renewal timer
 
 ```bash
 curl -s https://tv.milf-studios.com/api/health
-# {"schemaVersion":1,"status":"ok"}
+# {"schemaVersion":3,"status":"ok"}
 curl -sI http://tv.milf-studios.com | head -n 1
 # HTTP/1.1 301 Moved Permanently (redirect to HTTPS)
 curl -s -o /dev/null -w '%{http_code} %{content_type}\n' -H 'Range: bytes=0-99' https://tv.milf-studios.com/media/library/<a-title-id>/video.mp4
 # 206 video/mp4
-curl -s -o /dev/null -w '%{http_code}\n' https://tv.milf-studios.com/api/admin/stats
+curl -s -o /dev/null -w '%{http_code}\n' https://tv.milf-studios.com/api/owner/overview
 # 401
+curl -sI https://tv.milf-studios.com/ | grep -i content-security-policy
+# content-security-policy: default-src 'self'; … frame-ancestors 'none'
 ```
 
 Then, in a browser: open https://tv.milf-studios.com, play a title, double-click the
-**F**, sign in, and confirm the dashboard counts your playback. In the browser's developer
-tools, the `milf_admin_session` cookie must show **HttpOnly**, **Secure**, and
-**SameSite=Strict**.
+**F**, enter the owner password, and confirm the Owner Panel counts your playback. In the
+browser's developer tools, the `milf_private_session` cookie must show **HttpOnly**,
+**Secure**, and **SameSite=Strict**. Then run step 6 of
+[Private Access Setup](#private-access-setup).
 
 ### 4.7 Persistent data, backups, and updates
 
@@ -385,6 +557,33 @@ tools, the `milf_admin_session` cookie must show **HttpOnly**, **Secure**, and
   ```
 
 - **Logs:** `journalctl -u milf-studios-api -f` (API) and `/var/log/nginx/` (nginx).
+  Logs never contain passwords, cookies, or session tokens.
+- **Database updates** run automatically when the service starts. Before changing a
+  populated database, the API saves a copy next to it
+  (`milf-studios.sqlite3.pre-v3-<date>.bak`).
+
+### 4.8 Alternative: deploy on Render
+
+`render.yaml` describes one Docker web service (the `Dockerfile` builds the website and
+the API and runs the tests) with a 10 GB persistent disk at `/var/data` for the database
+and media. A service with a disk needs a paid instance type and runs as one instance.
+
+1. In the Render dashboard, choose **New → Blueprint**, connect this GitHub repository,
+   and pick the branch. Render reads `render.yaml`.
+2. When asked, enter `APP_PUBLIC_URL`: first the `https://<service>.onrender.com` address
+   Render shows, later `https://tv.milf-studios.com` after you connect the domain
+   (**Settings → Custom Domains**, then the DNS record Render gives you). Leave
+   `MEDIA_ALLOWED_ORIGINS` empty unless you host video on another HTTPS site.
+3. Deploy. The health check `/api/health` must report `"status":"ok"`.
+4. Open **Shell** on the service and run Steps 1 and 2 of
+   [Private Access Setup](#private-access-setup) with the `milf-studios-api` prefix.
+5. To add your own titles, upload them in the **Owner Panel → Catalog** (artwork,
+   captions, and video URLs) or copy a title folder to the disk and run
+   `milf-studios-api import /var/data/imports/<folder>` in the Shell.
+
+Changing `APP_PUBLIC_URL` later requires a redeploy (**Manual Deploy**). Updates deploy
+when you click **Manual Deploy** (`autoDeploy` is off so pushes never go live by
+themselves).
 
 ---
 
@@ -447,7 +646,7 @@ from the video automatically unless you add `"still": "s01e03.jpg"`.
 1. With `npm run dev` running, open http://127.0.0.1:5173/title/my-first-movie (use your
    `id`).
 2. Click **Play**. The video starts and the time advances. Captions appear if you added
-   them (toggle with **Captions On/Off**).
+   them (choose them with the **CC** button in the player).
 3. Or check from the terminal:
    `curl -s http://127.0.0.1:5173/api/playback/my-first-movie` lists the `hls` and `mp4`
    sources and the captions.
@@ -470,21 +669,31 @@ nginx serves the new files immediately; no restart is needed.
 | `npm test` | C++ unit tests, then Playwright functional tests on an isolated database |
 | `npm run load-test` | Load test (see `TEST-REPORT.md`) |
 | `npm run screenshot` | Save screenshots of the running site |
-| `npm run admin:create` | Create an administrator (hidden password input) |
-| `./server/build/milf-studios-api list-admins` | List administrators |
-| `./server/build/milf-studios-api delete-admin --username NAME` | Delete an administrator |
+| `npm run access:owner` | Set or rotate the owner password (hidden input; ends owner sessions) |
+| `npm run access:moderator` | Set or rotate the shared moderator password (ends moderator sessions) |
+| `npm run access:status` | Show which roles are set up and how many sessions are open |
+| `./server/build/milf-studios-api revoke-sessions --role moderator\|owner\|all` | End sessions without changing passwords |
+| `./server/build/milf-studios-api disable-access --role moderator\|owner` | Remove a role's password and end its sessions |
 | `./server/build/milf-studios-api import FOLDER` | Import a title |
 | `./server/build/milf-studios-api config` | Show the resolved settings |
 
 ### Security summary
 
-- Admin passwords: Argon2id (19 MiB memory, 2 passes); sign-in is limited to 5 failed
-  attempts per address and 10 per username every 15 minutes.
-- Sessions: random 256-bit tokens stored only as BLAKE2b hashes, HttpOnly +
-  SameSite=Strict cookies (Secure in production), 12-hour lifetime and 2-hour idle timeout.
-- Every `/api/admin/*` endpoint checks the session on the server. Sign-out and other state
-  changes also need the per-session CSRF token and an allowed `Origin`.
-- All SQL uses prepared statements; database changes go through numbered migrations.
+- Private Access passwords: Argon2id (19 MiB memory, 2 passes); sign-in is limited to 5
+  failed attempts per address and 200 overall every 15 minutes (`429` with `Retry-After`).
+- Sessions: random 256-bit tokens stored only as BLAKE2b hashes, `HttpOnly` +
+  `SameSite=Strict` cookies limited to `/api` (`Secure` in production), 12-hour lifetime
+  and 2-hour idle timeout. A new session replaces the old one at every sign-in.
+- Every `/api/ops/*` and `/api/owner/*` endpoint checks the session and role on the
+  server; private responses use `Cache-Control: no-store, private`. State changes also
+  need the per-session CSRF token and an allowed `Origin`.
+- Content Security Policy (allows only this site plus `MEDIA_ALLOWED_ORIGINS` for media),
+  `frame-ancestors 'none'`, `X-Frame-Options: DENY`, `nosniff`, HSTS in production.
+- Owner-supplied media: HTTPS URLs from approved origins only; uploads are checked by
+  type and size (artwork up to 10 MB, captions up to 2 MB); catalog text and notes are
+  rendered as text, never HTML.
+- All SQL uses prepared statements and an allowlist for sorting; database changes go
+  through numbered migrations.
 
 ### Analytics definitions
 

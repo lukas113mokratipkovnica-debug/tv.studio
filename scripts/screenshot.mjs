@@ -22,7 +22,7 @@ try {
     ['home', '/', '[data-testid=hero]'],
     ['browse', '/browse', '[data-testid=results]'],
     ['title', '/title/northbound-signal', '[data-testid=episode-list]'],
-    ['admin-sign-in', '/admin', '[data-testid=admin-signin], [data-testid=admin-dashboard]'],
+    ['private-access', '/admin', '[data-testid=private-access-password], [data-testid=panel-locked]'],
   ];
   for (const [name, path, selector] of shots) {
     await desktop.goto(base + path);
@@ -32,7 +32,13 @@ try {
     console.log(`Saved test-results/screenshots/${name}.png`);
   }
   await desktop.goto(`${base}/watch/the-glass-harbor`);
-  await desktop.waitForFunction(() => (document.querySelector('video')?.currentTime ?? 0) > 2, null, { timeout: 20000 });
+  // Press the big play button if the browser blocked autoplay, then wait for playback.
+  for (let i = 0; i < 80; i++) {
+    if (await desktop.evaluate(() => (document.querySelector('video')?.currentTime ?? 0) > 2)) break;
+    const tap = desktop.locator('[data-testid=tap-to-play]');
+    if (await tap.isVisible().catch(() => false)) await tap.click().catch(() => {});
+    await desktop.waitForTimeout(250);
+  }
   await desktop.screenshot({ path: join(out, 'watch.png') });
   console.log('Saved test-results/screenshots/watch.png');
 

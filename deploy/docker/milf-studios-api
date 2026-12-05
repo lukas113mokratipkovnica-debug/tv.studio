@@ -1,0 +1,19 @@
+#!/bin/sh
+# Container wrapper for the MILF Studios API (installed as /usr/local/bin/milf-studios-api).
+# Hosting disks (for example Render's) are often mounted owned by root, and the hosting
+# Shell runs as root. The wrapper makes the data folder writable for the "milf" user and
+# always runs the real program as that user, so the server and console commands such as
+# set-owner-password create files with the same owner.
+set -eu
+real=/usr/local/lib/milf-studios/milf-studios-api
+data="${MILF_DATA_DIR:-/var/data}"
+if [ "$(id -u)" = "0" ]; then
+  mkdir -p "$data"
+  chown milf:milf "$data"
+  for dir in "$(dirname "${DATABASE_PATH:-$data/db/x}")" "${MEDIA_ROOT:-$data/media}"; do
+    mkdir -p "$dir"
+    chown milf:milf "$dir"
+  done
+  exec setpriv --reuid=milf --regid=milf --init-groups -- "$real" "$@"
+fi
+exec "$real" "$@"

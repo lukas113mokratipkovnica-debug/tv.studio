@@ -131,12 +131,11 @@ else
   say 'Skipping demo titles (DEMO_CONTENT is not true)'
 fi
 
-admins="$(./server/build/milf-studios-api list-admins | wc -l | tr -d ' ')"
-
 say 'Bootstrap complete'
 cat <<MSG
 Start the site:            npm run dev
 Then open:                 $(env_value APP_PUBLIC_URL http://127.0.0.1:5173)
-Create an administrator:   npm run admin:create
+Set the owner password:    npm run access:owner      (hidden input; enables Private Access)
+Set the moderator password: npm run access:moderator
 MSG
-if [ "$admins" = "0" ]; then echo "(No administrator exists yet.)"; else echo "Administrators: $admins"; fi
+./server/build/milf-studios-api access-status || true
