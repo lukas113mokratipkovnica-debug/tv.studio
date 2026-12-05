@@ -42,8 +42,7 @@ is `/home/user/tv.studio` in the workspace.
 > follow section 2 on your own computer.
 
 1. **Open the repository.** Go to https://claude.ai/code, choose the repository
-   `tv.studio`, the branch `claude/milf-studios-cloud-setup-ld698x` (or `main` after you
-   merge it), and the environment **tv.studio**. Start a session.
+   `tv.studio`, the branch `main`, and the environment **tv.studio**. Start a session.
 
 2. **Run the bootstrap.** Type into the chat:
 
@@ -69,7 +68,7 @@ is `/home/user/tv.studio` in the workspace.
    Claude runs `npm run dev`. Expected result: the log shows
    `MILF Studios API listening on http://127.0.0.1:8080` and
    `MILF Studios is starting at http://127.0.0.1:5173`, and
-   `curl -s http://127.0.0.1:5173/api/health` prints `{"schemaVersion":8,"status":"ok"}`.
+   `curl -s http://127.0.0.1:5173/api/health` prints `{"schemaVersion":9,"status":"ok"}`.
 
 4. **Play the first movie.** Type:
 
@@ -143,7 +142,6 @@ From your home folder (`cd ~`):
 ```bash
 git clone <YOUR_REPOSITORY_URL> tv.studio
 cd tv.studio
-git checkout claude/milf-studios-cloud-setup-ld698x   # skip this after the branch is merged
 ```
 
 All remaining commands run from this `tv.studio` folder.
@@ -389,6 +387,9 @@ Enforced by the API on every request, not only hidden in the interface:
 
 ## Deploy from GitHub to Render
 
+**New to this? Read [RENDER-QUICKSTART.md](RENDER-QUICKSTART.md) first:** the same steps
+in plain words, including a free test run.
+
 The recommended way to put MILF Studios online. One Render **Docker Web Service** builds
 this repository (website and C++ API), serves the site, the API and the media from one
 address, and keeps the database and uploads on a persistent disk.
@@ -416,9 +417,8 @@ Passwords are never environment variables: you set them in the Shell (step 5).
 ### Steps
 
 1. **Sign in** at dashboard.render.com and connect your GitHub account when asked.
-2. Click **New → Blueprint**, choose the `tv.studio` repository, and pick the **branch**
-   to deploy: `main` once this work is merged, or the branch it is on now
-   (`claude/milf-studios-cloud-setup-ld698x`). Render reads `render.yaml`.
+2. Click **New → Blueprint**, choose the `tv.studio` repository and the branch `main`.
+   Render reads `render.yaml`.
 3. Review the screen: one web service `milf-studios` (Docker, Starter) with the disk
    `milf-studios-data` mounted at `/var/data`. Render asks for one optional value,
    `TMDB_READ_ACCESS_TOKEN` (marked `sync: false` in `render.yaml`, so it is never in
@@ -429,7 +429,7 @@ Passwords are never environment variables: you set them in the Shell (step 5).
    and tests the API, and renders the demo videos). In **Logs** you will see
    `First start: creating the database and importing the demo catalog (one time).`
    followed by the server starting. The deploy turns **Live** when `/api/health` answers
-   `{"schemaVersion":8,"status":"ok"}` (it only answers after the database migrations
+   `{"schemaVersion":9,"status":"ok"}` (it only answers after the database migrations
    have finished).
 5. **Create your owner credential privately.** Open the service's **Shell** tab and run:
 
@@ -605,7 +605,7 @@ cp /opt/milf-studios/deploy/systemd/milf-studios-api.service /etc/systemd/system
 systemctl daemon-reload
 systemctl enable --now milf-studios-api
 systemctl status milf-studios-api --no-pager    # shows "active (running)"
-curl -s http://127.0.0.1:8080/api/health         # {"schemaVersion":8,"status":"ok"}
+curl -s http://127.0.0.1:8080/api/health         # {"schemaVersion":9,"status":"ok"}
 ```
 
 ### 4.5 nginx and HTTPS
@@ -625,7 +625,7 @@ it automatically (`systemctl list-timers | grep certbot` shows the renewal timer
 
 ```bash
 curl -s https://tv.milf-studios.com/api/health
-# {"schemaVersion":8,"status":"ok"}
+# {"schemaVersion":9,"status":"ok"}
 curl -sI http://tv.milf-studios.com | head -n 1
 # HTTP/1.1 301 Moved Permanently (redirect to HTTPS)
 curl -s -o /dev/null -w '%{http_code} %{content_type}\n' -H 'Range: bytes=0-99' https://tv.milf-studios.com/media/library/<a-title-id>/video.mp4
