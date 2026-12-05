@@ -5,6 +5,73 @@ the Claude Code cloud workspace (Linux, Chromium 1.63 build) against **isolated 
 instances**: a temporary database and media folder under `var/test/`, and random owner and
 moderator passwords that exist only in the test process's memory.
 
+## Library catch-up and daily catalog check (2026-12-05)
+
+**Database updated: development only** (`var/data/milf-studios.sqlite3` in the cloud
+workspace). No preview or production database was touched. No live website exists yet:
+nothing below was verified on a public site.
+
+**Source:** CineJoy, https://cinejoy.pk/, public listing pages (its `robots.txt` allows all
+paths; it has no feed, sitemap or API). Read with `scripts/cinejoy-collect.mjs` in headless
+Chromium, metadata only. CineJoy's access key, stream links, player pages and images were
+not read.
+
+| Run | Started (UTC) | Finished (UTC) | Trigger | Result |
+|---|---|---|---|---|
+| #1 catch-up | 2026-12-05 16:37:20 (17:37 Europe/Zagreb) | 16:45:48 | `sync-now` (same code as the 04:00 schedule) | baseline: 399 items, all new to the catalog |
+| #2 same import again | 2026-12-05 16:45:53 | 16:54:22 | `sync-now` | 382 already known, **0 duplicates created**; 10 series and 7 episodes were new because the live listings changed between the runs |
+
+Verified coverage of run #1 (endless listings, about 20 titles per load):
+- `/movies` (Popular): 4 loads, 93 titles.
+- `/series` Popular (with *New Seasons Airing*): 4 loads, 65 titles.
+- `/series` On Air: 2 loads, 44 titles.
+- `/series` Airing Today: 2 loads, 51 titles.
+- Episodes: 25 on-air series opened, latest season with aired episodes. 184 aired episodes were kept from 23 series. Skipped: 3,149 upcoming or unscheduled episodes, and 1,838 older aired episodes beyond the 10 most recent per series.
+
+**Pagination and episodes:** listings are endless scroll and have no page numbers, so a run
+reads a bounded window. Series pages expose seasons and episodes. Upcoming episodes show
+their air date instead of a running time; unscheduled placeholders show neither. Both are
+skipped. Not covered: titles beyond each window, earlier seasons, and episodes of series
+that are not on air.
+
+An earlier attempt kept every aired episode of the latest season. It produced 2,029
+episodes, mostly from daily shows: Doraemon 655, Running Man 589, Coronation Street 224.
+That run was discarded by restoring the backup taken just before it. The collector now
+keeps the 10 most recent aired episodes per series.
+
+| Development database | Before | After |
+|---|---|---|
+| Catalog movies / series / seasons / episodes | 3 / 2 / 2 / 4 | 3 / 2 / 2 / 4 (unchanged) |
+| Discovery candidates (movies / series / episodes) | 0 / 0 / 0 | 93 / 132 / 191 |
+| Published / queued for review / skipped | — | **0 published**; **416 queued** (status *New*); 0 needs review; 0 duplicates |
+
+Why nothing was published: none of the discovered titles has an approved playback source,
+confirmed streaming permission or a playback check. Discovery only proposes candidates.
+None of the five demo titles is listed on CineJoy, so none matched the catalog.
+
+Real examples (all *New*, awaiting review):
+1. Movie `tmdb:movie:1170608`: *Dune: Part Three* (2026).
+2. Movie `tmdb:movie:1003596`: *Avengers: Doomsday* (2026).
+3. Series `tmdb:series:153312`: *Tulsa King* (2022).
+4. New episode `tmdb:series:456:s38e9`: *The Simpsons* S38:E9, "Jersey Score". The next episode, S38:E10 on Dec 6, was correctly skipped as upcoming.
+5. New episode `tmdb:series:153312:s4e8`: *Tulsa King* S4:E8, "Storm Front". S4:E9 on December 11 was skipped.
+
+| Check | Result |
+|---|---|
+| C++ unit tests | **44 passed** |
+| New unit scenarios | First run queues a title missing from the catalog instead of hiding it in the baseline. New movie, new series, new season (S2:E1 attaches to the existing series), new episode of an existing series. Duplicate and ambiguous titles go to review. Namespaced IDs keep one key across CSV, feed and collector (same listing twice: 0 new, 0 rows added). Known candidates follow the catalog (added by hand → *Already in catalog*; deleted → back to review). An interrupted paginated import (page 2 fails) applies nothing and keeps the checkpoint. Collector: success with coverage; unavailable source (3 attempts, last success still shown, error counted); structure change (exit 4, no retry); a hung collector stopped at its timeout. Drafts keep `first_discovered_at` and stay unpublished. |
+| Playwright (`npm test`, isolated database) | **98 passed**, 0 failed, 2 skipped by design |
+| New `tests/e2e/sync.spec.ts` | Same CSV twice: second import creates nothing. Drafts stay private (404, not in search, not on the series page). Publishing is refused until source + permission + playback check. Then the episode appears in search, as the first *New Episodes* card (linking to `/watch/northbound-signal?episode=…`) and on its series page, and plays from there. Unchanged home page answers 304 (ETag). Owner Panel → Catalog Sync shows the counts. |
+| Docker image (`milf-studios:verify`, collector included, 1.57 GB) | 21 container checks + 37 Playwright tests passed. Headless Chromium 158 starts inside the image as the `milf` user. `sync-now` with the collector ran inside the container: CineJoy was not reachable from the container in this sandbox (its HTTPS interception gives `ERR_CERT_AUTHORITY_INVALID`), and the run retried 3 times and reported `source_unavailable`, as designed. |
+
+**Daily schedule status: configured, awaiting deployment.**
+- `render.yaml` sets `DISCOVERY_COLLECTOR_COMMAND`. The defaults are 04:00 Europe/Zagreb, and the image contains the collector.
+- Next scheduled run once deployed: **2026-12-06 04:00 Europe/Zagreb (03:00 UTC)**, then daily. Production does not exist yet.
+- In this workspace no server runs continuously, so nothing runs there at 04:00. The local `.env` now sets the collector, so `npm run dev` would run it.
+- Remaining gaps:
+  - Each run covers a bounded window. Titles that leave CineJoy's popular and on-air lists before a run are not seen.
+  - Render's own build has not run. Here, the browser download host was blocked, so the verification build supplied the same Chromium build from the workspace. If the download fails on Render, the image still builds and each check reports "No browser could be started".
+
 ## Cinematic redesign: floating header, header search, scroll reveal (2026-12-05)
 
 Before/after homepage at 320, 390, 768 and 1440 px: `docs/redesign/before/`,
