@@ -1,12 +1,18 @@
-# Local environment
+# Local environment and secrets
 .env
 .env.*
 !.env.example
+!.env.production.example
 
-# Local runtime data (database, media)
+# Local runtime data (database, media, demo build, test databases, PID files)
 /var/
 
 # Dependencies and build output
 node_modules/
-build/
-dist/
+/dist/
+/server/build/
+
+# Test output
+/test-results/
+/playwright-report/
+/blob-report/

@@ -1,0 +1,15 @@
+{
+  "id": "the-glass-harbor",
+  "kind": "movie",
+  "name": "The Glass Harbor",
+  "synopsis": "When the lights of an abandoned harbor switch on by themselves, a night-shift keeper follows a coded signal across the frozen bay and uncovers the message her missing father left behind.",
+  "year": 2026,
+  "maturityRating": "PG",
+  "genres": ["Drama", "Mystery"],
+  "featured": true,
+  "poster": "poster.jpg",
+  "backdrop": "backdrop.jpg",
+  "video": "video.mp4",
+  "hls": true,
+  "captions": [{ "file": "captions.en.vtt", "language": "en-US", "label": "English", "default": true }]
+}

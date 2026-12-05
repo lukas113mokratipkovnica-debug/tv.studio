@@ -1,0 +1,33 @@
+{
+  "id": "quiet-hours",
+  "kind": "series",
+  "name": "Quiet Hours",
+  "synopsis": "In a city that never sleeps, a hotel night manager solves the small mysteries guests leave behind between midnight and dawn.",
+  "year": 2025,
+  "maturityRating": "TV-14",
+  "genres": ["Drama", "Thriller"],
+  "featured": false,
+  "poster": "poster.jpg",
+  "backdrop": "backdrop.jpg",
+  "hls": false,
+  "episodes": [
+    {
+      "id": "quiet-hours-s01e01",
+      "season": 1,
+      "episode": 1,
+      "name": "The Night Desk",
+      "synopsis": "A key card for a room that does not exist turns up at the front desk.",
+      "video": "s01e01.mp4",
+      "captions": [{ "file": "s01e01.en.vtt", "language": "en-US", "label": "English", "default": true }]
+    },
+    {
+      "id": "quiet-hours-s01e02",
+      "season": 1,
+      "episode": 2,
+      "name": "Last Call",
+      "synopsis": "The hotel bar receives a reservation for a guest who checked out fifty years ago.",
+      "video": "s01e02.mp4",
+      "captions": [{ "file": "s01e02.en.vtt", "language": "en-US", "label": "English", "default": true }]
+    }
+  ]
+}

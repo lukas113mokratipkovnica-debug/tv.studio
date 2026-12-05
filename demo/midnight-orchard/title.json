@@ -1,0 +1,15 @@
+{
+  "id": "midnight-orchard",
+  "kind": "movie",
+  "name": "Midnight Orchard",
+  "synopsis": "Two rival growers race to save the last winter apple harvest before dawn, and discover the orchard has been keeping a secret of its own for a hundred years.",
+  "year": 2025,
+  "maturityRating": "PG-13",
+  "genres": ["Drama", "Romance"],
+  "featured": false,
+  "poster": "poster.jpg",
+  "backdrop": "backdrop.jpg",
+  "video": "video.mp4",
+  "hls": false,
+  "captions": [{ "file": "captions.en.vtt", "language": "en-US", "label": "English", "default": true }]
+}

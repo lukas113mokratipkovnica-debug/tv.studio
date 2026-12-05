@@ -1,0 +1,33 @@
+{
+  "id": "northbound-signal",
+  "kind": "series",
+  "name": "Northbound Signal",
+  "synopsis": "A late-night radio crew picks up a broadcast that should not exist and follows it north, one relay tower at a time.",
+  "year": 2026,
+  "maturityRating": "TV-PG",
+  "genres": ["Mystery", "Science Fiction"],
+  "featured": false,
+  "poster": "poster.jpg",
+  "backdrop": "backdrop.jpg",
+  "hls": true,
+  "episodes": [
+    {
+      "id": "northbound-signal-s01e01",
+      "season": 1,
+      "episode": 1,
+      "name": "Static on the Line",
+      "synopsis": "During a quiet overnight shift, host Mara Quinn hears a voice reading tomorrow's weather report.",
+      "video": "s01e01.mp4",
+      "captions": [{ "file": "s01e01.en.vtt", "language": "en-US", "label": "English", "default": true }]
+    },
+    {
+      "id": "northbound-signal-s01e02",
+      "season": 1,
+      "episode": 2,
+      "name": "The Relay Tower",
+      "synopsis": "The crew drives to an abandoned relay tower and finds the transmitter still warm.",
+      "video": "s01e02.mp4",
+      "captions": [{ "file": "s01e02.en.vtt", "language": "en-US", "label": "English", "default": true }]
+    }
+  ]
+}

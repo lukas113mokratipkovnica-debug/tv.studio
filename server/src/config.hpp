@@ -1,0 +1,44 @@
+#pragma once
+
+#include <filesystem>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace milf {
+
+struct Config {
+  std::filesystem::path repo_root;
+  std::string app_name = "MILF Studios";
+  std::string app_env = "development";
+  std::string app_public_url = "http://127.0.0.1:5173";
+  std::string bind_address = "127.0.0.1";
+  int web_port = 5173;
+  int api_port = 8080;
+  std::filesystem::path database_path;
+  std::filesystem::path media_root;
+  std::string log_level = "info";
+  int session_ttl_hours = 12;
+  int session_idle_minutes = 120;
+  bool trust_proxy = false;
+  bool cookie_secure = false;
+
+  bool is_production() const { return app_env == "production"; }
+  // Origins allowed to send state-changing admin requests.
+  std::vector<std::string> allowed_origins() const;
+};
+
+// Locates the repository root: MILF_STUDIOS_ROOT, then the executable's ancestors,
+// then the working directory's ancestors (a directory containing server/CMakeLists.txt).
+std::filesystem::path find_repo_root();
+
+// Parses KEY=VALUE lines. Supports comments, blank lines, `export`, and quoted values.
+std::map<std::string, std::string> parse_env_file(const std::filesystem::path& file);
+
+// Loads <root>/.env (if present); real environment variables take precedence.
+// Relative paths are resolved from the repository root.
+Config load_config();
+
+std::string origin_of(const std::string& url);
+
+}  // namespace milf

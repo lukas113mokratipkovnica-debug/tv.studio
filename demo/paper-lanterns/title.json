@@ -1,0 +1,15 @@
+{
+  "id": "paper-lanterns",
+  "kind": "movie",
+  "name": "Paper Lanterns",
+  "synopsis": "A shy inventor builds a flock of glowing paper lanterns to light her grandfather's way home through the longest night of the year.",
+  "year": 2024,
+  "maturityRating": "G",
+  "genres": ["Animation", "Family"],
+  "featured": false,
+  "poster": "poster.jpg",
+  "backdrop": "backdrop.jpg",
+  "video": "video.mp4",
+  "hls": true,
+  "captions": [{ "file": "captions.en.vtt", "language": "en-US", "label": "English", "default": true }]
+}

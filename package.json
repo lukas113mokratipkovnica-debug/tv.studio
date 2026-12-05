@@ -1,0 +1,41 @@
+{
+  "name": "milf-studios",
+  "version": "1.0.0",
+  "private": true,
+  "description": "MILF Studios: a free streaming website for movies and TV shows.",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "stop": "node scripts/stop.mjs",
+    "build": "npm run build:api && npm run build:web",
+    "build:api": "cmake -S server -B server/build -DCMAKE_BUILD_TYPE=Release && cmake --build server/build -j",
+    "build:web": "tsc -p tsconfig.json --noEmit && vite build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "preview": "vite preview",
+    "test": "npm run test:unit && npm run test:e2e",
+    "test:unit": "./server/build/milf-studios-tests",
+    "test:e2e": "node scripts/run-e2e.mjs",
+    "load-test": "node scripts/load-test.mjs",
+    "admin:create": "./server/build/milf-studios-api create-admin",
+    "import": "./server/build/milf-studios-api import",
+    "migrate": "./server/build/milf-studios-api migrate"
+  },
+  "dependencies": {
+    "hls.js": "1.7.4",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-router": "8.5.3"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "@types/node": "22.19.0",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "typescript": "7.0.2",
+    "vite": "8.4.1"
+  }
+}
