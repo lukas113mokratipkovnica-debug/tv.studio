@@ -179,6 +179,12 @@ Config load_config() {
   if (c.discovery_retry_base_ms < 0 || c.discovery_retry_base_ms > 60000) {
     throw std::runtime_error("DISCOVERY_RETRY_BASE_MS must be 0-60000.");
   }
+  c.discovery_collector_command = get("DISCOVERY_COLLECTOR_COMMAND", "");
+  c.discovery_collector_timeout_seconds =
+      to_int("DISCOVERY_COLLECTOR_TIMEOUT_SECONDS", get("DISCOVERY_COLLECTOR_TIMEOUT_SECONDS", "600"));
+  if (c.discovery_collector_timeout_seconds < 1 || c.discovery_collector_timeout_seconds > 840) {
+    throw std::runtime_error("DISCOVERY_COLLECTOR_TIMEOUT_SECONDS must be 1-840 (the run lock lasts 15 minutes).");
+  }
 
   const auto secure = get("COOKIE_SECURE", "auto");
   c.cookie_secure = secure == "auto" ? c.is_production() : to_bool(secure);

@@ -42,6 +42,13 @@ struct Config {
   std::string discovery_feed_token;
   // Base delay between feed retries (doubles per attempt). Lowered in tests.
   int discovery_retry_base_ms = 2000;
+  // Optional listing collector (DISCOVERY_COLLECTOR_COMMAND): a shell command that prints
+  // one listing document (the partner feed format) on stdout, for example the CineJoy
+  // collector `node scripts/cinejoy-collect.mjs --format feed`. When set, scheduled and
+  // "Run now" checks read it instead of the partner feed URL.
+  std::string discovery_collector_command;
+  // Longest a collector attempt may run before it is stopped (seconds).
+  int discovery_collector_timeout_seconds = 600;
 
   bool is_production() const { return app_env == "production"; }
   // Origins allowed to send state-changing admin requests.

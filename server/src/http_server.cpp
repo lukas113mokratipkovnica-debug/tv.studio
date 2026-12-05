@@ -42,6 +42,29 @@ void send_json(Response& res, int status, const json& body) {
   res.set_content(body.dump(-1, ' ', false, json::error_handler_t::replace), kJson);
 }
 
+// Public catalog responses: browsers and proxies may keep a copy but must revalidate it
+// on every use (no-cache + ETag), so a title or episode the owner publishes appears on
+// the next request, with no rebuild, restart or cache purge. Unchanged data costs a 304.
+void send_catalog_json(const Request& req, Response& res, const json& body) {
+  const auto text = body.dump(-1, ' ', false, json::error_handler_t::replace);
+  std::uint64_t hash = 1469598103934665603ULL;  // FNV-1a
+  for (const unsigned char c : text) {
+    hash ^= c;
+    hash *= 1099511628211ULL;
+  }
+  char etag[24];
+  std::snprintf(etag, sizeof(etag), "\"%016llx\"", static_cast<unsigned long long>(hash));
+  res.set_header("Cache-Control", "public, no-cache");
+  res.set_header("ETag", etag);
+  const auto match = req.get_header_value("If-None-Match");
+  if (!match.empty() && match.find(etag) != std::string::npos) {
+    res.status = 304;
+    return;
+  }
+  res.status = 200;
+  res.set_content(text, kJson);
+}
+
 void send_error(Response& res, int status, const std::string& code, const std::string& message) {
   send_json(res, status, {{"error", {{"code", code}, {"message", message}}}});
 }
@@ -329,14 +352,12 @@ void configure_server(httplib::Server& server, AppContext& app) {
     send_json(res, 200, {{"status", "ok"}, {"schemaVersion", latest_migration_version()}});
   });
 
-  server.Get("/api/catalog/home", [db](const Request&, Response& res) {
-    res.set_header("Cache-Control", "public, max-age=30");
-    send_json(res, 200, catalog_home(db(), now_ms()));
+  server.Get("/api/catalog/home", [db](const Request& req, Response& res) {
+    send_catalog_json(req, res, catalog_home(db(), now_ms()));
   });
 
-  server.Get("/api/catalog/genres", [db](const Request&, Response& res) {
-    res.set_header("Cache-Control", "public, max-age=60");
-    send_json(res, 200, catalog_genres(db()));
+  server.Get("/api/catalog/genres", [db](const Request& req, Response& res) {
+    send_catalog_json(req, res, catalog_genres(db()));
   });
 
   server.Get("/api/catalog/titles", [db](const Request& req, Response& res) {
@@ -362,8 +383,7 @@ void configure_server(httplib::Server& server, AppContext& app) {
     if (q.limit < 1 || q.limit > 100 || q.offset < 0 || q.offset > 100000) {
       return send_error(res, 400, "invalid_query", "limit must be 1-100 and offset 0 or more.");
     }
-    res.set_header("Cache-Control", "public, max-age=30");
-    send_json(res, 200, catalog_list(db(), q));
+    send_catalog_json(req, res, catalog_list(db(), q));
   });
 
   server.Get("/api/catalog/titles/:id", [db](const Request& req, Response& res) {
@@ -372,8 +392,7 @@ void configure_server(httplib::Server& server, AppContext& app) {
     if (!is_valid_slug(id)) return send_error(res, 404, "not_found", "Title not found.");
     auto title = catalog_title(db(), id);
     if (!title) return send_error(res, 404, "not_found", "Title not found.");
-    res.set_header("Cache-Control", "public, max-age=30");
-    send_json(res, 200, *title);
+    send_catalog_json(req, res, *title);
   });
 
   server.Get("/api/playback/:titleId", [db](const Request& req, Response& res) {

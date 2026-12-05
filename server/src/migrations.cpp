@@ -353,6 +353,23 @@ INSERT INTO discovery_state (id) VALUES (1);
 -- tall frame around this point so a face stays in view.
 ALTER TABLE titles ADD COLUMN backdrop_focus TEXT NOT NULL DEFAULT '';
 )SQL"},
+      {6, "keep release date and first discovery apart from publication, and record listing coverage", R"SQL(
+-- Three separate dates: release_date (as the source lists it, YYYY-MM-DD or empty),
+-- first_discovered_at (first seen by a catalog check, from its candidate) and the
+-- existing published_at (first publication here). A title released years ago and
+-- published today is "Recently Added" without being called a new release.
+ALTER TABLE titles ADD COLUMN release_date TEXT NOT NULL DEFAULT '';
+ALTER TABLE titles ADD COLUMN first_discovered_at INTEGER;
+ALTER TABLE episodes ADD COLUMN release_date TEXT NOT NULL DEFAULT '';
+ALTER TABLE episodes ADD COLUMN first_discovered_at INTEGER;
+-- What a run read (pages, listings, series opened), as JSON reported by the collector or
+-- the feed; shown as "Source coverage" in the Owner Panel.
+ALTER TABLE discovery_runs ADD COLUMN coverage TEXT NOT NULL DEFAULT '';
+-- Candidates found at the first check that were not in the catalog used to be filed as
+-- 'baseline' and never reviewed. They are now reviewed like any other new title.
+UPDATE discovery_items SET status = 'new', review_reason = 'Listed at the first check but not in the catalog.'
+ WHERE status = 'baseline' AND matched_title_id IS NULL AND draft_title_id IS NULL;
+)SQL"},
   };
   return list;
 }

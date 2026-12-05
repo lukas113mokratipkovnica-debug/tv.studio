@@ -56,9 +56,30 @@ export function scheduleText(h: SyncHealth): string {
   return `Daily at ${s.time} ${s.timeZone}${s.runnerActive ? '' : ' (scheduler not running in this server process)'}`;
 }
 
+/** One line per listing the last successful check read, plus what it did not cover. */
+export function coverageText(run: SyncRun | null): string {
+  const c = run?.coverage;
+  if (!run) return 'No successful check yet';
+  if (!c?.listings?.length) return `${run.itemsSeen.toLocaleString('en-US')} listing items`;
+  const listings = c.listings.map((l) => `${l.listing}: ${l.titles.toLocaleString('en-US')} titles`).join('; ');
+  const episodes =
+    c.seriesOpened !== undefined
+      ? `; ${c.seriesOpened} on-air series opened, ${c.episodesAired ?? 0} aired episodes read` +
+        `${c.episodesUpcomingSkipped ? `, ${c.episodesUpcomingSkipped} upcoming skipped` : ''}`
+      : '';
+  return `${listings}${episodes}.`;
+}
+
+function sourceText(h: SyncHealth): string {
+  if (!h.source.configured) return 'No listing source configured';
+  if (h.source.kind === 'partner_feed') return `Partner feed${h.source.label ? `: ${h.source.label}` : ''}`;
+  return h.source.label;
+}
+
 /** At-a-glance health, shared by the owner page and the moderator card. */
 export function SyncGlance({ health }: { health: SyncHealth }) {
   const last = health.lastSuccessfulRun;
+  const failed = health.lastRun && (health.lastRun.status === 'failed' || health.lastRun.status === 'interrupted') ? health.lastRun : null;
   return (
     <>
       <div className="stat-grid stat-grid--4" data-testid="sync-glance">
@@ -72,14 +93,27 @@ export function SyncGlance({ health }: { health: SyncHealth }) {
           value={health.schedule.nextRunAt ? formatTimestamp(health.schedule.nextRunAt) : health.schedule.paused ? 'Paused' : 'Not scheduled'}
           testId="sync-next-run"
         />
-        <Stat label="New movies" value={health.pending.newMovies} testId="sync-new-movies" />
-        <Stat label="New episodes" value={health.pending.newEpisodes} testId="sync-new-episodes" />
-        <Stat label="Duplicates skipped" value={last ? last.duplicatesSkipped : 0} unit="last check" testId="sync-duplicates" />
+        <Stat label="Movies discovered" value={health.totals.moviesDiscovered} testId="sync-movies-discovered" />
+        <Stat label="Series discovered" value={health.totals.seriesDiscovered} testId="sync-series-discovered" />
         <Stat
-          label="Needs attention"
-          value={health.pending.needsAttention}
-          tone={health.pending.needsAttention > 0 ? 'warn' : 'ok'}
-          testId="sync-attention"
+          label="Episodes added"
+          value={health.totals.episodesAdded}
+          unit={`of ${health.totals.episodesDiscovered.toLocaleString('en-US')} discovered`}
+          testId="sync-episodes-added"
+        />
+        <Stat label="Titles published" value={health.totals.titlesPublished} testId="sync-published" />
+        <Stat
+          label="Awaiting review"
+          value={health.pending.awaitingReview}
+          tone={health.pending.awaitingReview > 0 ? 'warn' : 'ok'}
+          testId="sync-awaiting-review"
+        />
+        <Stat
+          label="Errors"
+          value={health.totals.failedSinceLastSuccess}
+          unit="since last success"
+          tone={health.totals.failedSinceLastSuccess > 0 ? 'warn' : 'ok'}
+          testId="sync-errors"
         />
       </div>
       <dl className="facts facts--grid">
@@ -89,9 +123,7 @@ export function SyncGlance({ health }: { health: SyncHealth }) {
         </div>
         <div>
           <dt>Source</dt>
-          <dd data-testid="sync-source">
-            {health.source.configured ? `Partner feed${health.source.label ? `: ${health.source.label}` : ''}` : 'No permitted source configured'}
-          </dd>
+          <dd data-testid="sync-source">{sourceText(health)}</dd>
         </div>
         <div>
           <dt>CineJoy</dt>
@@ -104,13 +136,30 @@ export function SyncGlance({ health }: { health: SyncHealth }) {
               <>
                 <span className={`badge ${runTone(health.lastRun.status)}`}>{RUN_STATUS[health.lastRun.status]}</span>{' '}
                 <TimeAgo ms={health.lastRun.startedAt} />
-                {health.lastRun.errorMessage && <span className="muted small"> · {health.lastRun.errorMessage}</span>}
               </>
             ) : (
               'No runs yet'
             )}
           </dd>
         </div>
+        <div className="facts__wide">
+          <dt>Source coverage (last successful check)</dt>
+          <dd data-testid="sync-coverage">
+            {coverageText(last)}
+            {last?.coverage?.notCovered && <span className="muted small"> Not covered: {last.coverage.notCovered}</span>}
+          </dd>
+        </div>
+        {failed && (
+          <div className="facts__wide">
+            <dt>Last error</dt>
+            <dd data-testid="sync-last-error">
+              {failed.errorMessage || failed.errorCode}{' '}
+              <span className="muted small">
+                ({formatTimestamp(failed.startedAt)}; the last successful check above is still current)
+              </span>
+            </dd>
+          </div>
+        )}
       </dl>
     </>
   );

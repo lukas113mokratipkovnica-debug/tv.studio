@@ -196,13 +196,35 @@ export interface SyncRun {
   needsReview: number;
   unchanged: number;
   triggeredBy: string;
+  coverage: SyncCoverage | null;
   skippedRows?: string[];
   invalidRows?: number;
 }
 
+/** What a run read, as reported by the collector or feed ("coverage"). */
+export interface SyncCoverage {
+  source?: string;
+  site?: string;
+  checkedAt?: string;
+  timeZone?: string;
+  listings?: { listing: string; loads: number; titles: number }[];
+  seriesOpened?: number;
+  episodesAired?: number;
+  episodesUpcomingSkipped?: number;
+  episodesOlderSkipped?: number;
+  notCovered?: string;
+  counts?: { movies: number; series: number; episodes: number };
+}
+
 export interface SyncHealth {
   cinejoy: { name: string; status: string; label: string; checkedOn: string; summary: string; fields: string; alternative: string };
-  source: { configured: boolean; kind: 'none' | 'partner_feed'; label: string; feedUrl?: string; tokenConfigured?: boolean };
+  source: {
+    configured: boolean;
+    kind: 'none' | 'partner_feed' | 'cinejoy_collector' | 'collector';
+    label: string;
+    feedUrl?: string;
+    tokenConfigured?: boolean;
+  };
   schedule: {
     enabled: boolean;
     paused: boolean;
@@ -226,7 +248,17 @@ export interface SyncHealth {
     drafts: number;
     duplicates: number;
     total: number;
+    published: number;
+    awaitingReview: number;
     needsAttention: number;
+  };
+  totals: {
+    moviesDiscovered: number;
+    seriesDiscovered: number;
+    episodesDiscovered: number;
+    episodesAdded: number;
+    titlesPublished: number;
+    failedSinceLastSuccess: number;
   };
   recentRuns: SyncRun[];
 }

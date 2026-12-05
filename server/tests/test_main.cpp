@@ -756,14 +756,18 @@ TEST(daily_schedule_follows_zagreb_time_across_dst) {
   EXPECT_EQ(previous_daily_run(1796526000000, 4, 0, "Europe/Zagreb"), std::int64_t{1796526000000});
 }
 
-TEST(first_successful_run_sets_a_baseline) {
+TEST(first_run_sets_a_baseline_and_queues_titles_missing_from_the_catalog) {
   SyncFixture f;
   f.feed->queue = {ok_page(base_listing())};
   auto run = f.run();
   EXPECT_EQ(run["status"].get<std::string>(), std::string("baseline"));
   EXPECT_EQ(run["itemsSeen"].get<int>(), 5);
-  EXPECT_EQ(run["newMovies"].get<int>(), 0);
-  EXPECT_EQ(count_rows(*f.t.db, "SELECT COUNT(*) FROM discovery_items WHERE status = 'baseline';"), 5);
+  // "Paper Lanterns" is listed at the source but not in the catalog: it goes to review
+  // instead of disappearing into the baseline. The other four are already in the catalog.
+  EXPECT_EQ(run["newMovies"].get<int>(), 1);
+  EXPECT_EQ(f.status_of("feed:m2"), std::string("new"));
+  EXPECT_EQ(count_rows(*f.t.db, "SELECT COUNT(*) FROM discovery_items WHERE status = 'in_catalog';"), 4);
+  EXPECT_EQ(count_rows(*f.t.db, "SELECT COUNT(*) FROM discovery_items WHERE status = 'baseline';"), 0);
   EXPECT_EQ(count_rows(*f.t.db, "SELECT COUNT(*) FROM discovery_state WHERE baseline_at IS NOT NULL;"), 1);
   // Listing URLs keep scheme, host and path only.
   EXPECT_EQ(count_rows(*f.t.db, "SELECT COUNT(*) FROM discovery_items WHERE source_url LIKE '%?%';"), 0);
@@ -825,6 +829,7 @@ TEST(outages_and_structure_changes_keep_the_last_good_state) {
   f.feed->queue = {ok_page(listing)};
   f.run();
   const auto items_before = count_rows(*f.t.db, "SELECT COUNT(*) FROM discovery_items;");
+  const auto queued_before = count_rows(*f.t.db, "SELECT COUNT(*) FROM discovery_items WHERE status = 'new';");
   const auto success_before = count_rows(*f.t.db, "SELECT last_success_at FROM discovery_state;");
   // Outage: three attempts, then failed; nothing changes.
   f.feed->calls = 0;
@@ -856,7 +861,7 @@ TEST(outages_and_structure_changes_keep_the_last_good_state) {
   EXPECT_EQ(f.run()["errorCode"].get<std::string>(), std::string("source_denied"));
   EXPECT_EQ(f.feed->calls, 1);
   EXPECT_EQ(count_rows(*f.t.db, "SELECT COUNT(*) FROM discovery_items;"), items_before);
-  EXPECT_EQ(count_rows(*f.t.db, "SELECT COUNT(*) FROM discovery_items WHERE status NOT IN ('baseline');"), 0);
+  EXPECT_EQ(count_rows(*f.t.db, "SELECT COUNT(*) FROM discovery_items WHERE status = 'new';"), queued_before);
   EXPECT_EQ(count_rows(*f.t.db, "SELECT COUNT(*) FROM discovery_state WHERE lock_run_id IS NOT NULL;"), 0);
   EXPECT_EQ(count_rows(*f.t.db, "SELECT COUNT(*) FROM titles;"), 3);
 }
@@ -888,7 +893,8 @@ TEST(no_permitted_source_is_recorded_as_skipped) {
   EXPECT_EQ(run["errorCode"].get<std::string>(), std::string("no_permitted_source"));
   EXPECT_EQ(f.feed->calls, 0);
   auto health = f.service->health(*f.t.db, false, now_ms());
-  EXPECT_EQ(health["cinejoy"]["status"].get<std::string>(), std::string("unavailable"));
+  EXPECT_EQ(health["cinejoy"]["status"].get<std::string>(), std::string("available"));
+  EXPECT_EQ(health["source"]["kind"].get<std::string>(), std::string("none"));
   EXPECT(!health["source"].contains("feedUrl"));  // Moderators do not see settings.
 }
 
@@ -1008,6 +1014,179 @@ TEST(discovered_episodes_stay_drafts_until_checked) {
   const auto home = catalog_home(*f.t.db, now_ms());
   EXPECT_EQ(home["newEpisodes"].size(), size_t(1));
   EXPECT_EQ(home["newEpisodes"][0]["id"].get<std::string>(), episode_id);
+}
+
+TEST(namespaced_ids_keep_one_key_across_csv_feed_and_collector) {
+  SyncFixture f;
+  // Catch-up by CSV first, then the same titles from the daily listing: no duplicates.
+  const std::string csv =
+      "id,type,title,year,series_id,series_title,season,episode,episode_title,release_date\n"
+      "tmdb:movie:701,movie,Winter Orchard,2026,,,,,,2026-11-27\n"
+      "tmdb:series:801,series,Salt Roads,2026,,,,,,\n"
+      "tmdb:series:801:s1e1,episode,,,tmdb:series:801,Salt Roads,1,1,Low Tide,\n";
+  auto first = f.service->import_csv(*f.t.db, csv, "owner", "OWN-TEST01");
+  EXPECT_EQ(first.run["newMovies"].get<int>(), 1);
+  EXPECT_EQ(first.run["newSeries"].get<int>(), 1);
+  EXPECT_EQ(first.run["newEpisodes"].get<int>(), 1);
+  EXPECT_EQ(f.status_of("tmdb:movie:701"), std::string("new"));
+  nlohmann::json listing = base_listing();
+  listing.push_back(movie("tmdb:movie:701", "Winter Orchard", 2026));
+  listing.push_back({{"id", "tmdb:series:801"}, {"type", "series"}, {"title", "Salt Roads"}, {"year", 2026}});
+  listing.push_back(episode("tmdb:series:801:s1e1", "tmdb:series:801", "Salt Roads", 1, 1));
+  listing.push_back(episode("tmdb:series:801:s1e2", "tmdb:series:801", "Salt Roads", 1, 2));
+  f.feed->queue = {ok_page(listing)};
+  auto run = f.run();
+  EXPECT_EQ(run["status"].get<std::string>(), std::string("baseline"));
+  EXPECT_EQ(run["newEpisodes"].get<int>(), 1);  // Only S1E2 is new.
+  EXPECT_EQ(count_rows(*f.t.db, "SELECT COUNT(*) FROM discovery_items WHERE source_key LIKE 'tmdb:%';"), 4);
+  EXPECT_EQ(count_rows(*f.t.db, "SELECT COUNT(*) FROM discovery_items WHERE status = 'duplicate';"), 0);
+  // Running the same listing again creates nothing.
+  const auto rows = count_rows(*f.t.db, "SELECT COUNT(*) FROM discovery_items;");
+  f.feed->queue = {ok_page(listing)};
+  auto again = f.run();
+  EXPECT_EQ(again["newMovies"].get<int>() + again["newSeries"].get<int>() + again["newEpisodes"].get<int>(), 0);
+  EXPECT_EQ(again["unchanged"].get<int>(), static_cast<int>(listing.size()));
+  EXPECT_EQ(count_rows(*f.t.db, "SELECT COUNT(*) FROM discovery_items;"), rows);
+}
+
+TEST(new_season_and_new_episode_attach_to_the_existing_series) {
+  SyncFixture f;
+  f.feed->queue = {ok_page(base_listing())};
+  f.run();
+  nlohmann::json listing = base_listing();
+  listing.push_back(episode("e3", "s1", "Northbound Signal", 1, 3));  // next episode, same season
+  listing.push_back(episode("e21", "s1", "Northbound Signal", 2, 1));  // a new season
+  f.feed->queue = {ok_page(listing)};
+  auto run = f.run();
+  EXPECT_EQ(run["newEpisodes"].get<int>(), 2);
+  auto q = f.t.db->prepare(
+      "SELECT matched_title_id, season, episode FROM discovery_items WHERE source_key IN ('feed:e3', 'feed:e21')"
+      " ORDER BY season, episode;");
+  q.step();
+  EXPECT_EQ(q.text(0), std::string("northbound"));
+  EXPECT_EQ(q.int64(1), std::int64_t{1});
+  EXPECT_EQ(q.int64(2), std::int64_t{3});
+  q.step();
+  EXPECT_EQ(q.text(0), std::string("northbound"));
+  EXPECT_EQ(q.int64(1), std::int64_t{2});
+  // Drafting it creates S2E1 under the existing series, as a draft, with its dates apart.
+  OwnerCatalog owner(f.config);
+  AccessIdentity me{Role::owner, "OWN-TEST01", "csrf", "hash", 0};
+  auto id_q = f.t.db->prepare("SELECT id FROM discovery_items WHERE source_key = 'feed:e21';");
+  id_q.step();
+  auto draft = f.service->create_draft(*f.t.db, owner, id_q.int64(0), nlohmann::json::object(), me);
+  EXPECT_EQ(draft.status, 200);
+  EXPECT_EQ(draft.body["draftEpisodeId"].get<std::string>(), std::string("northbound-s02e01"));
+  EXPECT_EQ(count_rows(*f.t.db,
+                       "SELECT COUNT(*) FROM episodes WHERE id = 'northbound-s02e01' AND season_number = 2 AND status = 'draft'"
+                       " AND first_discovered_at IS NOT NULL AND published_at IS NULL;"),
+            1);
+}
+
+TEST(known_candidates_follow_the_catalog) {
+  SyncFixture f;
+  OwnerCatalog owner(f.config);
+  AccessIdentity me{Role::owner, "OWN-TEST01", "csrf", "hash", 0};
+  f.feed->queue = {ok_page(base_listing())};
+  f.run();
+  EXPECT_EQ(f.status_of("feed:m2"), std::string("new"));
+  // The owner adds "Paper Lanterns" by hand: the next run marks the candidate as in the catalog.
+  EXPECT_EQ(owner.create_title(*f.t.db, {{"id", "paper-lanterns"}, {"kind", "movie"}, {"name", "Paper Lanterns"},
+                                         {"synopsis", ""}, {"year", 2024}}, me, "owner").status, 201);
+  f.feed->queue = {ok_page(base_listing())};
+  f.run();
+  EXPECT_EQ(f.status_of("feed:m2"), std::string("in_catalog"));
+  // A title deleted from the catalog returns to review.
+  f.t.db->exec("DELETE FROM titles WHERE id = 'paper-lanterns';");
+  f.feed->queue = {ok_page(base_listing())};
+  auto run = f.run();
+  EXPECT_EQ(f.status_of("feed:m2"), std::string("new"));
+  EXPECT_EQ(run["newMovies"].get<int>(), 1);
+  // Legacy 'baseline' candidates that are not in the catalog are queued when seen again.
+  f.t.db->exec("UPDATE discovery_items SET status = 'baseline', matched_title_id = NULL WHERE source_key = 'feed:m2';");
+  f.feed->queue = {ok_page(base_listing())};
+  f.run();
+  EXPECT_EQ(f.status_of("feed:m2"), std::string("new"));
+}
+
+TEST(interrupted_paginated_import_applies_nothing) {
+  SyncFixture f;
+  f.feed->queue = {ok_page(base_listing())};
+  f.run();
+  auto success_q = [&] { return count_rows(*f.t.db, "SELECT last_success_at FROM discovery_state;"); };
+  const auto checkpoint = success_q();
+  const auto rows = count_rows(*f.t.db, "SELECT COUNT(*) FROM discovery_items;");
+  // Page 1 arrives with a new movie; page 2 keeps failing: nothing is saved and the
+  // checkpoint stays where it was, so the next run picks the movie up again.
+  f.feed->queue = {ok_page(nlohmann::json::array({movie("m7", "Late Ferry", 2026)}), "https://partner.example/feed.json?page=2"),
+                   FetchResponse{503, "", "", 0, false}};
+  auto run = f.run();
+  EXPECT_EQ(run["status"].get<std::string>(), std::string("failed"));
+  EXPECT_EQ(run["errorCode"].get<std::string>(), std::string("source_unavailable"));
+  EXPECT_EQ(count_rows(*f.t.db, "SELECT COUNT(*) FROM discovery_items;"), rows);
+  EXPECT_EQ(success_q(), checkpoint);
+  nlohmann::json page2 = base_listing();
+  f.feed->queue = {ok_page(nlohmann::json::array({movie("m7", "Late Ferry", 2026)}), "https://partner.example/feed.json?page=2"), ok_page(page2)};
+  auto retry = f.run();
+  EXPECT_EQ(retry["status"].get<std::string>(), std::string("succeeded"));
+  EXPECT_EQ(f.status_of("feed:m7"), std::string("new"));
+  EXPECT(success_q() >= checkpoint);
+}
+
+TEST(collector_command_runs_through_the_same_import) {
+  SyncFixture f;
+  const auto dir = fs::temp_directory_path() / ("milf-collector-" + std::to_string(::getpid()));
+  fs::create_directories(dir);
+  {
+    nlohmann::json doc{{"items", base_listing()},
+                       {"coverage", {{"source", "test"}, {"movies", 2}, {"series", 1}, {"episodes", 2}}}};
+    doc["items"].push_back(movie("tmdb:movie:9", "Quiet Hours", 2025));
+    std::ofstream(dir / "feed.json") << doc.dump();
+  }
+  Config config = f.config;
+  config.discovery_collector_command = "cat '" + (dir / "feed.json").string() + "'";
+  DiscoveryService service(config);
+  auto run = service.run_feed(*f.t.db, "manual", "owner", "OWN-TEST01").run;
+  EXPECT_EQ(run["status"].get<std::string>(), std::string("baseline"));
+  EXPECT_EQ(run["coverage"]["source"].get<std::string>(), std::string("test"));
+  EXPECT_EQ(f.status_of("tmdb:movie:9"), std::string("new"));
+  auto health = service.health(*f.t.db, true, now_ms());
+  EXPECT_EQ(health["source"]["kind"].get<std::string>(), std::string("collector"));
+  EXPECT(health["lastSuccessfulRun"].is_object());
+  // Same output again: nothing new.
+  auto again = service.run_feed(*f.t.db, "manual", "owner", "OWN-TEST01").run;
+  EXPECT_EQ(again["status"].get<std::string>(), std::string("succeeded"));
+  EXPECT_EQ(again["unchanged"].get<int>(), 6);
+  const auto rows = count_rows(*f.t.db, "SELECT COUNT(*) FROM discovery_items;");
+  // Unavailable source: retried, then failed; the last success stays visible.
+  config.discovery_collector_command = "echo 'CineJoy could not be reached' >&2; exit 3";
+  DiscoveryService down(config);
+  auto failed = down.run_feed(*f.t.db, "schedule", "system", "SCHEDULER").run;
+  EXPECT_EQ(failed["status"].get<std::string>(), std::string("failed"));
+  EXPECT_EQ(failed["errorCode"].get<std::string>(), std::string("source_unavailable"));
+  EXPECT_EQ(failed["attempts"].get<int>(), 3);
+  EXPECT(failed["errorMessage"].get<std::string>().find("could not be reached") != std::string::npos);
+  auto h2 = down.health(*f.t.db, true, now_ms());
+  EXPECT_EQ(h2["lastSuccessfulRun"]["id"].get<int>(), again["id"].get<int>());
+  EXPECT_EQ(h2["totals"]["failedSinceLastSuccess"].get<int>(), 1);
+  // A changed page structure is not retried.
+  config.discovery_collector_command = "exit 4";
+  DiscoveryService changed(config);
+  auto structure = changed.run_feed(*f.t.db, "manual", "owner", "OWN-TEST01").run;
+  EXPECT_EQ(structure["errorCode"].get<std::string>(), std::string("structure_changed"));
+  EXPECT_EQ(structure["attempts"].get<int>(), 1);
+  // A collector that hangs is stopped at its timeout.
+  config.discovery_collector_command = "sleep 30";
+  config.discovery_collector_timeout_seconds = 1;
+  DiscoveryService hung(config);
+  const auto started = std::chrono::steady_clock::now();
+  auto timeout = hung.run_feed(*f.t.db, "manual", "owner", "OWN-TEST01").run;
+  EXPECT_EQ(timeout["status"].get<std::string>(), std::string("failed"));
+  EXPECT(std::chrono::steady_clock::now() - started < std::chrono::seconds(10));
+  EXPECT_EQ(count_rows(*f.t.db, "SELECT COUNT(*) FROM discovery_items;"), rows);
+  EXPECT_EQ(count_rows(*f.t.db, "SELECT COUNT(*) FROM discovery_state WHERE lock_run_id IS NOT NULL;"), 0);
+  std::error_code ec;
+  fs::remove_all(dir, ec);
 }
 
 TEST(scheduler_survives_errors_and_stops_promptly) {

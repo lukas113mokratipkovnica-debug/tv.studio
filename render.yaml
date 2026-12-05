@@ -39,3 +39,8 @@ services:
         value: "true"
       - key: LOG_LEVEL
         value: info
+      # Daily catalog check at 04:00 Europe/Zagreb (the defaults), reading CineJoy's public
+      # listings with the collector built into the image. Metadata only: discoveries wait
+      # in Owner Panel > Catalog Sync; nothing is published automatically.
+      - key: DISCOVERY_COLLECTOR_COMMAND
+        value: node /app/scripts/cinejoy-collect.mjs --format feed

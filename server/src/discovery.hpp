@@ -7,8 +7,17 @@
 // Sources (see README, "Daily catalog check"):
 //   * Partner feed: a JSON listing at an HTTPS URL the owner configures (format below).
 //   * CSV import: the same columns, uploaded in the Owner Panel; same review workflow.
-//   * CineJoy: inspected, and no permitted machine-readable source was found, so it is
-//     reported as unavailable (kCineJoyStatus) rather than scraped.
+//   * Collector: a command (DISCOVERY_COLLECTOR_COMMAND) that prints one listing in the
+//     feed format. scripts/cinejoy-collect.mjs is the CineJoy collector: CineJoy has no
+//     feed, sitemap or API, but its robots.txt permits its public pages, so the collector
+//     renders a bounded window of them in a headless browser and keeps metadata only
+//     (TMDB IDs from the page URLs, titles, years, season and episode numbers). It never
+//     reads CineJoy's access key, stream links or player pages.
+//
+// Stable IDs: an ID with its own namespace ("tmdb:movie:603") is used as the key as is,
+// so one title keeps one key across CSV, feed and collector; plain IDs are scoped to the
+// channel. Without an ID, the fallback is title + year + type (episodes: series, season
+// and episode number).
 //
 // Feed format (version 1):
 //   { "items": [ { "id": "stable-id", "type": "movie" | "series" | "episode",
@@ -16,7 +25,8 @@
 //                  "url": "https://partner.example/title/123",
 //                  "series": { "id": "...", "title": "..." },  // episodes only
 //                  "season": 1, "episode": 2, "episodeTitle": "..." } ],
-//     "next": "https://partner.example/feed?page=2" }               // optional, same origin
+//     "next": "https://partner.example/feed?page=2",               // optional, same origin
+//     "coverage": { ... } }                                         // optional, shown to the owner
 
 #include <atomic>
 #include <chrono>
@@ -41,7 +51,7 @@ namespace milf {
 // One listing entry after validation.
 struct DiscoveryEntry {
   std::string kind;        // movie, series, episode
-  std::string source_key;  // channel-scoped stable ID, or a title/year fallback key
+  std::string source_key;  // stable ID ("tmdb:movie:603" as is, plain IDs channel-scoped) or a title/year fallback
   std::string title;       // movie or series name; for episodes the series name
   std::optional<int> year;
   std::string series_key;  // episodes: key of the series entry
@@ -62,6 +72,7 @@ struct ParsedListing {
   int invalid_rows = 0;
   std::vector<std::string> row_errors;  // First few, for the CSV import report.
   std::string next_url;
+  std::string coverage;  // JSON object as text, or "" (feed "coverage")
 };
 
 // Exposed for unit tests.
@@ -88,6 +99,11 @@ struct FetchResponse {
 using FeedFetcher = std::function<FetchResponse(const std::string& url, const std::string& token)>;
 // HTTPS client (cpp-httplib + OpenSSL): 10 s connect, 20 s read, 8 MiB per page, no redirects.
 FetchResponse http_fetch(const std::string& url, const std::string& token);
+
+// Runs a listing collector command (sh -c) and returns its stdout as the body: status 200
+// on exit code 0; otherwise status 0 with an English error (stderr tail, exit code, or the
+// timeout). The command runs in its own process group, which is killed on timeout.
+FetchResponse run_collector(const std::string& command, int timeout_seconds);
 
 // Validates a feed URL for this environment. Returns an English error, or "".
 std::string check_feed_url(const std::string& url, bool production);
@@ -150,7 +166,7 @@ class DiscoveryService {
   RunOutcome finish_failed(Database& db, std::int64_t run_id, const std::string& code, const std::string& message,
                            int attempts);
   RunOutcome apply(Database& db, std::int64_t run_id, const std::string& channel, const std::string& feed_url,
-                   const std::vector<DiscoveryEntry>& entries, int attempts);
+                   const std::vector<DiscoveryEntry>& entries, int attempts, const std::string& coverage);
 
   const Config& config_;
   FeedFetcher fetcher_;
@@ -179,9 +195,10 @@ class DiscoveryScheduler {
   bool stopping_ = false;
 };
 
-// Status of the CineJoy integration, shown in the Owner Panel. Kept accurate: no
-// permitted feed, API or listing was found, so it is not active.
-nlohmann::json cinejoy_status();
+// Status of the CineJoy integration, shown in the Owner Panel: "connected" when the
+// CineJoy collector is the configured source, otherwise "available" (public listing, no
+// feed) with what is needed to schedule it.
+nlohmann::json cinejoy_status(const Config& config);
 
 nlohmann::json run_to_json(Database& db, std::int64_t run_id);
 

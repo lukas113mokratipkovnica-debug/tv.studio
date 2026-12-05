@@ -266,13 +266,22 @@ int sync_command(const milf::Config& config, const std::string& command, const s
               << " (runs inside the API server process)\n";
     if (!s["nextRunAt"].is_null()) std::cout << "Next check:    " << utc_text(s["nextRunAt"].get<std::int64_t>()) << '\n';
     const auto& src = h["source"];
+    const auto kind = src["kind"].get<std::string>();
+    const auto& totals = h["totals"];
     std::cout << "Source:        "
-              << (src["configured"].get<bool>() ? "partner feed " + src["feedUrl"].get<std::string>() : "none configured")
+              << (kind == "partner_feed" ? "partner feed " + src["feedUrl"].get<std::string>()
+                  : kind == "none"       ? std::string("none configured")
+                                         : src["label"].get<std::string>() + " (DISCOVERY_COLLECTOR_COMMAND)")
               << '\n'
               << "Feed token:    " << (src["tokenConfigured"].get<bool>() ? "set" : "not set") << '\n'
               << "CineJoy:       " << h["cinejoy"]["label"].get<std::string>() << '\n'
               << "Last success:  "
               << (h["lastSuccessAt"].is_null() ? "never" : utc_text(h["lastSuccessAt"].get<std::int64_t>())) << '\n'
+              << "Discovered:    " << totals["moviesDiscovered"] << " movies, " << totals["seriesDiscovered"] << " series, "
+              << totals["episodesDiscovered"] << " episodes; " << totals["episodesAdded"] << " episodes added, "
+              << totals["titlesPublished"] << " published\n"
+              << "Awaiting:      " << h["pending"]["awaitingReview"] << " item(s) awaiting review; "
+              << totals["failedSinceLastSuccess"] << " failed run(s) since the last success\n"
               << "Attention:     " << h["pending"]["needsAttention"] << " item(s) (new or needing review, plus open flags)\n"
               << "Recent runs:\n";
     for (const auto& run : h["recentRuns"]) print_run(run);

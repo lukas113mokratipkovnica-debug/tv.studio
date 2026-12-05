@@ -69,7 +69,7 @@ is `/home/user/tv.studio` in the workspace.
    Claude runs `npm run dev`. Expected result: the log shows
    `MILF Studios API listening on http://127.0.0.1:8080` and
    `MILF Studios is starting at http://127.0.0.1:5173`, and
-   `curl -s http://127.0.0.1:5173/api/health` prints `{"schemaVersion":3,"status":"ok"}`.
+   `curl -s http://127.0.0.1:5173/api/health` prints `{"schemaVersion":6,"status":"ok"}`.
 
 4. **Play the first movie.** Type:
 
@@ -406,6 +406,7 @@ you click **Deploy Blueprint**. No other paid service is used.
 |---|---|---|
 | `APP_PUBLIC_URL` | after you connect tv.milf-studios.com | `https://tv.milf-studios.com` |
 | `MEDIA_ALLOWED_ORIGINS` | only for video hosted on another HTTPS site | `https://cdn.example.com` |
+| `DISCOVERY_COLLECTOR_COMMAND` | already set by `render.yaml`: the daily CineJoy check | `node /app/scripts/cinejoy-collect.mjs --format feed` |
 | `DISCOVERY_FEED_TOKEN` | only for a partner feed that needs a key (mark it secret) | from your partner |
 | `SEED_DEMO_CONTENT` | set `false` before the first deploy to start with an empty catalog | `false` |
 
@@ -424,7 +425,7 @@ Passwords are never environment variables: you set them in the Shell (step 5).
    and tests the API, and renders the demo videos). In **Logs** you will see
    `First start: creating the database and importing the demo catalog (one time).`
    followed by the server starting. The deploy turns **Live** when `/api/health` answers
-   `{"schemaVersion":4,"status":"ok"}` (it only answers after the database migrations
+   `{"schemaVersion":6,"status":"ok"}` (it only answers after the database migrations
    have finished).
 5. **Create your owner credential privately.** Open the service's **Shell** tab and run:
 
@@ -439,6 +440,11 @@ Passwords are never environment variables: you set them in the Shell (step 5).
    the shared moderator password, and `milf-studios-api access-status` to check.
 6. **Find the public URL** at the top of the service page, under its name:
    `https://milf-studios.onrender.com` (Render adds a suffix if that name is taken).
+7. **Check the daily catalog check.** Open the Owner Panel → **Catalog Sync**. *Source*
+   reads *CineJoy public listing (collector)* and *Next scheduled check* shows the next
+   04:00 Europe/Zagreb in UTC. To fill the review queue now instead of waiting, click
+   **Run now** (about 5 to 10 minutes). Nothing it finds is published until you add a
+   source, confirm the rights and pass the playback check.
 
 ### Check it on your iPhone
 
@@ -586,7 +592,7 @@ cp /opt/milf-studios/deploy/systemd/milf-studios-api.service /etc/systemd/system
 systemctl daemon-reload
 systemctl enable --now milf-studios-api
 systemctl status milf-studios-api --no-pager    # shows "active (running)"
-curl -s http://127.0.0.1:8080/api/health         # {"schemaVersion":3,"status":"ok"}
+curl -s http://127.0.0.1:8080/api/health         # {"schemaVersion":6,"status":"ok"}
 ```
 
 ### 4.5 nginx and HTTPS
@@ -606,7 +612,7 @@ it automatically (`systemctl list-timers | grep certbot` shows the renewal timer
 
 ```bash
 curl -s https://tv.milf-studios.com/api/health
-# {"schemaVersion":3,"status":"ok"}
+# {"schemaVersion":6,"status":"ok"}
 curl -sI http://tv.milf-studios.com | head -n 1
 # HTTP/1.1 301 Moved Permanently (redirect to HTTPS)
 curl -s -o /dev/null -w '%{http_code} %{content_type}\n' -H 'Range: bytes=0-99' https://tv.milf-studios.com/media/library/<a-title-id>/video.mp4
@@ -770,42 +776,92 @@ page unlocks by itself.
 
 ## Daily catalog check
 
-Once a day (default 04:00 Europe/Zagreb) the server checks a permitted listing for new
-films, new series and new episodes of existing series, and puts what it finds into
+Once a day (default 04:00 Europe/Zagreb) the server checks a listing for new films, new
+series and new episodes of existing series, and puts what it finds into
 **Owner Panel → Catalog Sync** for review. It never publishes by itself and never copies
 stream URLs, access tokens or embedded players.
 
-**CineJoy:** inspected on 2026-12-05. It offers no public feed, API, sitemap or terms that
-permit automated listing access (it is a single-page app that loads its listings from a
-third-party movie database with its own key), so it is shown as **Not connected: no
-permitted feed** and is not scraped. Use a partner feed or the CSV import instead.
+**CineJoy (cinejoy.pk), checked 2026-12-05.** It has no feed, sitemap or API, and its
+listings are rendered in the browser from a third-party movie database. Its `robots.txt`
+allows all paths, so `scripts/cinejoy-collect.mjs` reads its **public pages** in a headless
+browser and keeps metadata only. It never reads CineJoy's access key, stream links,
+player pages (`/watch/…`), images or viewer data.
 
-- **Enable:** Owner Panel → Catalog Sync → Sources → paste the HTTPS feed URL → Save. The
-  first successful check records a baseline (nothing is flagged as new); later checks
-  list new films, new series and new episodes. Console: `milf-studios-api sync-feed <url>`.
+- **What it covers per run (bounded; listings scroll endlessly, about 20 titles per load):**
+
+  | Listing | What is read |
+  |---|---|
+  | `/movies` (Popular) | the first 4 loads (about 90 titles) |
+  | `/series` (Popular, with *New Seasons Airing*) | the first 4 loads |
+  | `/series` On Air and Airing Today | the first 2 loads each (about 50 series) |
+  | on-air series pages | up to 25 series: the latest season that has aired episodes, keeping its 10 most recent aired episodes |
+
+  Upcoming episodes (shown with a future date) and unscheduled placeholders are skipped.
+  Not covered: titles beyond those windows, earlier seasons, and older episodes of
+  long-running shows. Each run records its exact coverage, shown under
+  **Source coverage**. Limits: `--movie-loads`, `--series-loads`, `--on-air-series`,
+  `--episodes-per-series`.
+- **Stable IDs:** CineJoy page addresses carry TMDB IDs (`/movie/603-…-1999`), so
+  candidates are keyed `tmdb:movie:603`, `tmdb:series:1399` and
+  `tmdb:series:1399:s8e6`. The same title keeps one key across CSV, feed and collector.
+  Without an ID, matching falls back to title + original year + type. An episode matches
+  its series, then season and episode number. Ambiguous matches go to **Needs review**.
+- **Turn it on:** set `DISCOVERY_COLLECTOR_COMMAND=node scripts/cinejoy-collect.mjs --format feed`
+  (on Render: `node /app/scripts/cinejoy-collect.mjs --format feed`, already in
+  `render.yaml`). It needs Node.js and Chromium on the server: `npm install` provides them
+  locally, and the Docker image includes them unless built with
+  `--build-arg CINEJOY_COLLECTOR=false`. The collector takes precedence over a partner
+  feed URL. `DISCOVERY_COLLECTOR_TIMEOUT_SECONDS` (default 600) stops an attempt that hangs.
+- **Catch up by hand:** `node scripts/cinejoy-collect.mjs --format csv --out cinejoy.csv`,
+  then `milf-studios-api sync-import cinejoy.csv` (or Owner Panel → Catalog Sync → CSV
+  import). Or run the server's own check once: `milf-studios-api sync-now` with
+  `DISCOVERY_COLLECTOR_COMMAND` set.
+- **First run and reconciliation:** every listed title is compared with the catalog,
+  including on the first run. A title seen at the source but missing from the catalog
+  goes to review; it is never hidden in a baseline. On later runs, known candidates
+  follow the catalog: one you added by hand becomes *Already in catalog*, and one whose
+  catalog title was deleted returns to review. Owner decisions are never changed:
+  matched, drafted, published, dismissed and duplicate.
+- **Dates kept apart:** the listing's release date, the first time a check saw the title
+  (`first_discovered_at`), and the first publication here (`published_at`, which drives
+  *Recently Added* and *New Episodes*). An old film published today is recently added,
+  not a new release.
+- **Publication rule:** discovery creates candidates and drafts only. A discovered title
+  or episode is published only after three checks: an approved playback source, your
+  confirmation that you may stream it, and a successful playback check in the owner
+  preview. Once published, it appears at once in Recently Added or New Episodes (the
+  card links to the episode), in search and on its series page. Public catalog responses
+  are revalidated on every request (`Cache-Control: no-cache` with an ETag), so nothing
+  needs a rebuild, a restart or a cache purge.
+- **Run now / schedule:** **Run now** (or `milf-studios-api sync-now`) and the 04:00
+  schedule call the same code against the same database. One run holds the lock at a time
+  (a 15-minute lease, renewed per collector attempt). Failed fetches are retried 3 times
+  with backoff. Records and the checkpoint (`last successful check`) are saved in one
+  transaction, only after the whole listing was read, so an interrupted run applies
+  nothing and the next run picks the items up again. A slot missed while the server was
+  down runs shortly after the next start.
+- **Catalog Sync shows:** last successful check, next scheduled check, source coverage,
+  movies and series discovered, episodes added (of those discovered), titles published,
+  items awaiting review, and errors since the last success. After a failed attempt, the
+  last error is shown, and the last successful check stays visible.
+- **Other sources:** a partner JSON feed (Sources → feed URL, or `sync-feed <url>`), or a
+  CSV file. CSV columns (header row required):
+  `id,type,title,year,release_date,url,series_id,series_title,season,episode,episode_title`
+  with `type` = `movie`, `series` or `episode`. Feed format:
+  `{"items":[{"id","type","title","year","releaseDate","url","series":{"id","title"},
+  "season","episode","episodeTitle"}],"next":"<same-origin URL>","coverage":{…}}`. An
+  optional `DISCOVERY_FEED_TOKEN` is sent as `Authorization: Bearer`. Importing the same
+  file twice creates no duplicates.
 - **Pause / resume:** the **Pause daily check** button (or `sync-pause` / `sync-resume`).
   To turn the schedule off for the process, set `DISCOVERY_SCHEDULE_ENABLED=false`.
-- **Run now:** the **Run now** button, or `milf-studios-api sync-now`; it uses the same
-  code as the schedule, and only one run can hold the lock at a time.
-- **CSV import:** Sources → choose a `.csv` file → Import. Columns (header row required):
-  `type,title,year,release_date,url,series_id,series_title,season,episode,episode_title,id`
-  with `type` = `movie`, `series` or `episode`. Importing the same file twice creates no
-  duplicates.
-- **Feed format (JSON):** `{"items":[{"id","type","title","year","releaseDate","url",
-  "series":{"id","title"},"season","episode","episodeTitle"}],"next":"<same-origin URL>"}`.
-  An optional `DISCOVERY_FEED_TOKEN` is sent as `Authorization: Bearer`.
-- **Review → publish:** open a candidate, match it to an existing title or create a draft,
-  attach a source, confirm the rights, run the preview playback check, then Publish.
-  Drafts are never visible on the public site. Moderators see health and can flag a
-  mismatch, nothing more.
 - **Time zone and DST:** `DISCOVERY_TIME` (HH:MM) in `DISCOVERY_TIMEZONE`. 04:00 Zagreb is
-  03:00 UTC in winter and 02:00 UTC in summer; a skipped spring time runs at the end of the
-  gap, a repeated autumn time runs once. A slot missed while the server was down runs
-  shortly after the next start.
-- **Troubleshoot:** Owner Panel → Catalog Sync → Runs shows each run's status and reason
-  (`source_unavailable`, `source_denied`, `structure_changed`, `empty_listing`,
-  `suspicious_drop`, `run_in_progress`). A failed or empty run never removes anything:
-  the last good state is kept. `milf-studios-api sync-status` prints the same summary.
+  03:00 UTC in winter and 02:00 UTC in summer. A skipped spring time runs at the end of
+  the gap; a repeated autumn time runs once.
+- **Troubleshoot:** Catalog Sync → Runs shows each run's status and reason:
+  `source_unavailable` (CineJoy or the feed unreachable, or the collector timed out),
+  `source_denied`, `structure_changed` (pages or feed no longer as expected; collector
+  exit code 4), `empty_listing`, `suspicious_drop`, `run_in_progress`. A failed or empty
+  run never removes anything. `milf-studios-api sync-status` prints the same summary.
 
 ## Reference
 

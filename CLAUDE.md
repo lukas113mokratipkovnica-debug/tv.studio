@@ -57,6 +57,19 @@ blocked, media paused), the 10 s deadline (2.6 s reduced motion), Skip/Escape an
 The scene (`web/src/intro/`) is a lazy chunk requested only when the intro plays. Tests set
 the flag through `storageState` in `playwright.config.ts`; `tests/e2e/intro.spec.ts` opts out.
 
+## Catalog sync (do not break)
+- One import path: `DiscoveryService::apply()` (server/src/discovery.cpp) serves the 04:00
+  Europe/Zagreb schedule, owner "Run now", `sync-now`, feed, collector and CSV alike.
+- CineJoy is read only through `scripts/cinejoy-collect.mjs` (public pages, headless
+  browser, metadata only). Never read or reuse CineJoy's access key, stream links, player
+  pages or images. Keys are `tmdb:<kind>:<id>` (episodes `tmdb:series:<id>:s<S>e<E>`).
+- Every listed title is compared with the catalog, also on the first run; known candidates
+  are reconciled with the catalog, but owner decisions are never changed.
+- Discovered titles publish only after an approved source, confirmed rights and a passed
+  playback check (`publication.cpp`). Release date, `first_discovered_at` and
+  `published_at` stay separate. Public catalog JSON is `no-cache` + ETag.
+- Tests: `server/tests/test_main.cpp` (sync scenarios), `tests/e2e/sync.spec.ts`.
+
 ## Private access rules
 - Private access is disabled until a password is set with `set-owner-password` /
   `set-moderator-password` (hidden prompt or `--password-stdin`; never an argument).

@@ -64,6 +64,22 @@ COPY --from=web /src/dist ./dist
 # Imported once, into an empty data folder (see the wrapper; SEED_DEMO_CONTENT=false skips it).
 COPY --from=demo /demo ./demo
 
+# CineJoy collector for the daily catalog check (DISCOVERY_COLLECTOR_COMMAND; README,
+# "Daily catalog check"): Node.js, playwright-core and a headless Chromium shell. It
+# reads metadata only. Build with --build-arg CINEJOY_COLLECTOR=false to leave it out
+# (about 300 MB smaller). If the browser download fails, the image still builds and each
+# check reports "No browser could be started" in the Owner Panel.
+ARG CINEJOY_COLLECTOR=true
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
+COPY --from=web /usr/local/bin/node /usr/local/bin/node
+COPY --from=web /src/node_modules/playwright-core ./node_modules/playwright-core
+COPY scripts/cinejoy-collect.mjs ./scripts/cinejoy-collect.mjs
+RUN if [ "$CINEJOY_COLLECTOR" = "true" ]; then \
+      node node_modules/playwright-core/cli.js install --with-deps --only-shell --no-progress chromium \
+      || echo "WARNING: the CineJoy collector browser could not be installed; daily checks will report it."; \
+      rm -rf /var/lib/apt/lists/*; \
+    fi
+
 ENV MILF_STUDIOS_ROOT=/app \
     APP_ENV=production \
     BIND_ADDRESS=0.0.0.0 \

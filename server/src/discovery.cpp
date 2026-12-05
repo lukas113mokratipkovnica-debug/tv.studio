@@ -7,6 +7,12 @@
 #include <sstream>
 #include <thread>
 
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <httplib.h>
 
 #include "audit.hpp"
@@ -118,6 +124,23 @@ bool valid_date(const std::string& d) {
   return month >= 1 && month <= 12 && day >= 1 && day <= 31;
 }
 
+// "tmdb:movie:603" style IDs name their own namespace: the key is the ID itself, so the
+// same title keeps one key whether it arrives by CSV, feed or collector. Plain IDs stay
+// scoped to the channel they came from ("csv:42", "feed:42").
+bool namespaced_id(const std::string& id) {
+  const auto colon = id.find(':');
+  if (colon == std::string::npos || colon == 0 || colon + 1 >= id.size() || colon > 20) return false;
+  for (size_t i = 0; i < colon; ++i) {
+    const unsigned char c = static_cast<unsigned char>(id[i]);
+    if (!std::islower(c) && !std::isdigit(c) && c != '-' && c != '_') return false;
+  }
+  return true;
+}
+
+std::string scoped_key(const std::string& channel, const std::string& id) {
+  return namespaced_id(id) ? id : channel + ":" + id;
+}
+
 std::string fallback_key(const std::string& kind, const std::string& title, const std::optional<int>& year) {
   return "fb:" + kind + ":" + normalize_title(title) + ":" + (year ? std::to_string(*year) : "");
 }
@@ -173,8 +196,8 @@ std::optional<DiscoveryEntry> make_entry(const RawRow& row, const std::string& c
     }
     e.title = e.series_title;
     const auto series_id = trim(row.series_id);
-    e.series_key = !series_id.empty() ? channel + ":" + series_id : fallback_key("series", e.series_title, std::nullopt);
-    e.source_key = !id.empty() ? channel + ":" + id
+    e.series_key = !series_id.empty() ? scoped_key(channel, series_id) : fallback_key("series", e.series_title, std::nullopt);
+    e.source_key = !id.empty() ? scoped_key(channel, id)
                                : "fb:episode:" + normalize_title(e.series_title) + ":" + std::to_string(*e.season) +
                                      ":" + std::to_string(*e.episode);
   } else {
@@ -183,7 +206,7 @@ std::optional<DiscoveryEntry> make_entry(const RawRow& row, const std::string& c
       return std::nullopt;
     }
     e.title = title;
-    e.source_key = !id.empty() ? channel + ":" + id : fallback_key(e.kind, title, e.year);
+    e.source_key = !id.empty() ? scoped_key(channel, id) : fallback_key(e.kind, title, e.year);
   }
   if (normalize_title(e.title).empty()) {
     error = "title has no letters or digits";
@@ -578,6 +601,11 @@ ParsedListing parse_feed_json(const std::string& body) {
     return out;
   }
   if (doc.contains("next") && doc["next"].is_string()) out.next_url = doc["next"].get<std::string>();
+  // Optional "coverage" object: what the listing covered (shown in the Owner Panel).
+  if (doc.contains("coverage") && doc["coverage"].is_object()) {
+    auto text = doc["coverage"].dump(-1, ' ', false, json::error_handler_t::replace);
+    if (text.size() <= 8192) out.coverage = std::move(text);
+  }
   return out;
 }
 
@@ -804,29 +832,134 @@ FetchResponse http_fetch(const std::string& url, const std::string& token) {
   return r;
 }
 
-json cinejoy_status() {
+FetchResponse run_collector(const std::string& command, int timeout_seconds) {
+  FetchResponse r;
+  int out_pipe[2], err_pipe[2];
+  if (pipe(out_pipe) != 0) {
+    r.error = "could not start the collector (pipe)";
+    return r;
+  }
+  if (pipe(err_pipe) != 0) {
+    close(out_pipe[0]);
+    close(out_pipe[1]);
+    r.error = "could not start the collector (pipe)";
+    return r;
+  }
+  const pid_t pid = fork();
+  if (pid < 0) {
+    for (int fd : {out_pipe[0], out_pipe[1], err_pipe[0], err_pipe[1]}) close(fd);
+    r.error = "could not start the collector (fork)";
+    return r;
+  }
+  if (pid == 0) {
+    setpgid(0, 0);  // Own process group: a timeout stops the browser it starts, too.
+    dup2(out_pipe[1], STDOUT_FILENO);
+    dup2(err_pipe[1], STDERR_FILENO);
+    const int devnull = open("/dev/null", O_RDONLY);
+    if (devnull >= 0) dup2(devnull, STDIN_FILENO);
+    for (int fd : {out_pipe[0], out_pipe[1], err_pipe[0], err_pipe[1]}) close(fd);
+    execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
+    _exit(127);
+  }
+  setpgid(pid, pid);
+  close(out_pipe[1]);
+  close(err_pipe[1]);
+  std::string err;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_seconds);
+  bool timed_out = false;
+  pollfd fds[2] = {{out_pipe[0], POLLIN, 0}, {err_pipe[0], POLLIN, 0}};
+  int open_fds = 2;
+  char buffer[65536];
+  while (open_fds > 0) {
+    const auto left =
+        std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now()).count();
+    if (left <= 0) {
+      timed_out = true;
+      break;
+    }
+    const int ready = poll(fds, 2, static_cast<int>(std::min<long long>(left, 1000)));
+    if (ready < 0 && errno != EINTR) break;
+    for (auto& f : fds) {
+      if (f.fd < 0 || !(f.revents & (POLLIN | POLLHUP | POLLERR))) continue;
+      const auto n = read(f.fd, buffer, sizeof(buffer));
+      if (n <= 0) {
+        close(f.fd);
+        f.fd = -1;
+        --open_fds;
+        continue;
+      }
+      if (f.fd == out_pipe[0]) {
+        if (r.body.size() + static_cast<size_t>(n) > kMaxPageBytes) r.too_large = true;
+        else r.body.append(buffer, static_cast<size_t>(n));
+      } else {
+        err.append(buffer, static_cast<size_t>(n));
+        if (err.size() > 4096) err.erase(0, err.size() - 4096);
+      }
+    }
+  }
+  if (timed_out || r.too_large) kill(-pid, SIGKILL);
+  for (auto& f : fds) {
+    if (f.fd >= 0) close(f.fd);
+  }
+  int wstatus = 0;
+  while (waitpid(pid, &wstatus, 0) < 0 && errno == EINTR) {
+  }
+  if (timed_out) {
+    r.error = "the collector did not finish within " + std::to_string(timeout_seconds) + " s and was stopped";
+    r.body.clear();
+    return r;
+  }
+  if (r.too_large) return r;
+  const int code = WIFEXITED(wstatus) ? WEXITSTATUS(wstatus) : 128 + (WIFSIGNALED(wstatus) ? WTERMSIG(wstatus) : 0);
+  if (code == 0) {
+    r.status = 200;
+    return r;
+  }
+  // Last non-empty stderr line (the collector writes plain English messages there).
+  std::string last;
+  std::istringstream lines(err);
+  for (std::string line; std::getline(lines, line);) {
+    if (!trim(line).empty()) last = trim(line);
+  }
+  if (last.size() > 300) last = last.substr(0, 300) + "…";
+  r.error = "the collector exited with code " + std::to_string(code) + (last.empty() ? "" : ": " + last);
+  r.body.clear();
+  // Exit code 4 means the source's structure changed: retrying cannot help.
+  r.retry_after_seconds = code == 4 ? -1 : 0;
+  return r;
+}
+
+bool cinejoy_collector(const Config& config) {
+  return config.discovery_collector_command.find("cinejoy-collect") != std::string::npos;
+}
+
+json cinejoy_status(const Config& config) {
+  const bool connected = cinejoy_collector(config);
   return {
       {"name", "CineJoy (cinejoy.pk)"},
-      {"status", "unavailable"},
-      {"label", "Not connected: no permitted feed"},
+      {"status", connected ? "connected" : "available"},
+      {"label", connected ? "Connected: public listing collector" : "Public listing available; collector not configured"},
       {"checkedOn", "2026-12-05"},
       {"summary",
-       "CineJoy publishes no feed, sitemap, public API or terms that permit automated listing. Its pages are a "
-       "single-page app that loads listings in the browser from a third-party movie database using CineJoy's own "
-       "access key. Reusing that key would copy an access token, so MILF Studios does not read CineJoy "
-       "automatically."},
+       "CineJoy offers no feed, sitemap or API, but its robots.txt permits its public pages. Its listings are "
+       "rendered in the browser, so the CineJoy collector (scripts/cinejoy-collect.mjs) opens them in a headless "
+       "browser and keeps metadata only: TMDB IDs from the page addresses, titles, years, and season and episode "
+       "numbers. It never reads CineJoy's access key, stream links or player pages."},
       {"fields",
-       "The listings CineJoy shows (movie title, release date, poster, rating, genre) come from the third-party "
-       "API; only movies appeared in its listings, without series, seasons or episodes."},
+       "Movies (Popular listing), series (Popular, On Air and Airing Today listings) and, for series that are on "
+       "air, the episodes of their latest season that have already aired. Listings scroll endlessly (about 20 "
+       "titles per load), so each run reads a bounded window; see the run's coverage."},
       {"alternative",
-       "Use a partner feed you are permitted to read (Settings below) or import a CSV file. Both go through the "
-       "same review workflow."}};
+       connected ? "Discovered titles wait in the review queue. Nothing is published without an approved playback "
+                   "source, confirmed permission and a playback check."
+                 : "Set DISCOVERY_COLLECTOR_COMMAND on a server that has Node.js and a Chromium browser, run the "
+                   "collector elsewhere and import its CSV here, or use a partner feed."}};
 }
 
 json run_to_json(Database& db, std::int64_t run_id) {
   auto q = db.prepare(
       "SELECT id, trigger, channel, started_at, finished_at, status, error_code, error_message, attempts, items_seen,"
-      " new_movies, new_series, new_episodes, duplicates_skipped, needs_review, unchanged, triggered_by"
+      " new_movies, new_series, new_episodes, duplicates_skipped, needs_review, unchanged, triggered_by, coverage"
       " FROM discovery_runs WHERE id = ?1;");
   q.bind(1, run_id);
   if (!q.step()) return nullptr;
@@ -846,7 +979,12 @@ json run_to_json(Database& db, std::int64_t run_id) {
           {"duplicatesSkipped", q.int64(13)},
           {"needsReview", q.int64(14)},
           {"unchanged", q.int64(15)},
-          {"triggeredBy", q.text(16)}};
+          {"triggeredBy", q.text(16)},
+          {"coverage", [&]() -> json {
+             if (q.text(17).empty()) return nullptr;
+             auto c = json::parse(q.text(17), nullptr, false);
+             return c.is_object() ? c : json(nullptr);
+           }()}};
 }
 
 // ---- Runs -------------------------------------------------------------------------
@@ -919,9 +1057,56 @@ RunOutcome DiscoveryService::finish_failed(Database& db, std::int64_t run_id, co
   return out;
 }
 
+namespace {
+bool row_exists(Database& db, const char* sql, const std::string& id) {
+  auto q = db.prepare(sql);
+  q.bind(1, id);
+  return q.step();
+}
+
+// Returns the new status when a known candidate's status changed against the catalog.
+std::optional<std::string> reconcile(Database& db, const Matcher& matcher, const KnownItem& k, const DiscoveryEntry& e,
+                                     std::int64_t now) {
+  const auto& st = k.status;
+  if (st != "baseline" && st != "new" && st != "needs_review" && st != "in_catalog") return std::nullopt;
+  if (st == "in_catalog") {
+    auto q = db.prepare("SELECT matched_title_id, matched_episode_id FROM discovery_items WHERE id = ?1;");
+    q.bind(1, k.id);
+    q.step();
+    const bool title_ok = !q.is_null(0) && row_exists(db, "SELECT 1 FROM titles WHERE id = ?1;", q.text(0));
+    const bool episode_ok =
+        k.kind != "episode" || (!q.is_null(1) && row_exists(db, "SELECT 1 FROM episodes WHERE id = ?1;", q.text(1)));
+    if (title_ok && episode_ok) return std::nullopt;
+  }
+  auto c = matcher.classify(e);
+  if (st == "in_catalog" && c.status == "in_catalog") {
+    // Matched again under another catalog ID.
+  } else if (st != "baseline" && st != "in_catalog" && c.status != "in_catalog") {
+    return std::nullopt;  // Still waiting for review: keep the owner's queue as it is.
+  }
+  if (st == "in_catalog" && c.status != "in_catalog") {
+    c.reason = "No longer in the catalog. " + c.reason;
+  } else if (st == "baseline" && c.status != "in_catalog") {
+    c.reason = "Listed at the first check but not in the catalog. " + c.reason;
+  }
+  db.prepare(
+        "UPDATE discovery_items SET status = ?2, review_reason = ?3, duplicate_of = ?4, matched_title_id = ?5,"
+        " matched_episode_id = ?6, updated_at = ?7 WHERE id = ?1;")
+      .bind(1, k.id)
+      .bind(2, c.status)
+      .bind(3, trim(c.reason))
+      .bind(4, c.duplicate_of)
+      .bind(5, c.matched_title_id)
+      .bind(6, c.matched_episode_id)
+      .bind(7, now)
+      .run();
+  return c.status;
+}
+}  // namespace
+
 RunOutcome DiscoveryService::apply(Database& db, std::int64_t run_id, const std::string& channel,
                                    const std::string& feed_url, const std::vector<DiscoveryEntry>& entries,
-                                   int attempts) {
+                                   int attempts, const std::string& coverage) {
   const auto now = now_ms();
   Transaction tx(db);
   {
@@ -939,7 +1124,7 @@ RunOutcome DiscoveryService::apply(Database& db, std::int64_t run_id, const std:
     baseline = st.is_null(0) || st.text(1) != feed_url;
   }
   Matcher matcher(db);
-  int new_movies = 0, new_series = 0, new_episodes = 0, duplicates = 0, review = 0, unchanged = 0;
+  int new_movies = 0, new_series = 0, new_episodes = 0, duplicates = 0, review = 0, unchanged = 0, reconciled = 0;
   std::set<std::string> seen_keys;
   for (const auto& e : entries) {
     if (!seen_keys.insert(e.source_key).second) {
@@ -971,15 +1156,26 @@ RunOutcome DiscoveryService::apply(Database& db, std::int64_t run_id, const std:
       if (!e.source_url.empty()) {
         refresh("source_url", "UPDATE discovery_items SET source_url = ?2 WHERE id = ?1;", e.source_url);
       }
-      ++unchanged;
+      // Reconcile with the catalog as it is now. Owner decisions (matched, drafted,
+      // published, dismissed, duplicate) are never changed here.
+      if (const auto r = reconcile(db, matcher, *k, e, now)) {
+        ++reconciled;
+        if (*r == "new") {
+          if (e.kind == "movie") ++new_movies;
+          if (e.kind == "series") ++new_series;
+          if (e.kind == "episode") ++new_episodes;
+        } else if (*r == "needs_review") {
+          ++review;
+        }
+      } else {
+        ++unchanged;
+      }
       continue;
     }
-    Classification c;
-    if (baseline) {
-      c.status = "baseline";
-    } else {
-      c = matcher.classify(e);
-    }
+    // Every listed title is checked against the catalog, also on the first run: a title
+    // seen at the source but missing from the catalog goes to review, never into a
+    // silent baseline.
+    Classification c = matcher.classify(e);
     db.prepare(
           "INSERT INTO discovery_items (channel, source_key, kind, title, year, series_key, series_title, season,"
           " episode, episode_title, source_url, release_date, first_seen_at, last_seen_at, first_run_id,"
@@ -1019,8 +1215,8 @@ RunOutcome DiscoveryService::apply(Database& db, std::int64_t run_id, const std:
   }
   db.prepare(
         "UPDATE discovery_runs SET status = ?2, finished_at = ?3, attempts = ?4, items_seen = ?5, new_movies = ?6,"
-        " new_series = ?7, new_episodes = ?8, duplicates_skipped = ?9, needs_review = ?10, unchanged = ?11"
-        " WHERE id = ?1;")
+        " new_series = ?7, new_episodes = ?8, duplicates_skipped = ?9, needs_review = ?10, unchanged = ?11,"
+        " coverage = ?12 WHERE id = ?1;")
       .bind(1, run_id)
       .bind(2, baseline ? "baseline" : "succeeded")
       .bind(3, now)
@@ -1032,7 +1228,10 @@ RunOutcome DiscoveryService::apply(Database& db, std::int64_t run_id, const std:
       .bind(9, duplicates)
       .bind(10, review)
       .bind(11, unchanged)
+      .bind(12, coverage)
       .run();
+  // The checkpoint moves only here, in the same transaction that saved every record.
+  db.prepare("UPDATE discovery_state SET last_success_at = ?1, updated_at = ?1 WHERE id = 1;").bind(1, now).run();
   if (channel == "feed") {
     db.prepare(
           "UPDATE discovery_state SET last_success_at = ?1, last_success_items = ?2, updated_at = ?1,"
@@ -1051,7 +1250,7 @@ RunOutcome DiscoveryService::apply(Database& db, std::int64_t run_id, const std:
   log::info("Catalog check run #" + std::to_string(run_id) + (baseline ? " set the baseline" : " finished") + ": " +
             std::to_string(entries.size()) + " items, " + std::to_string(new_movies) + " new movies, " +
             std::to_string(new_series) + " new series, " + std::to_string(new_episodes) + " new episodes, " +
-            std::to_string(review) + " need review.");
+            std::to_string(review) + " need review, " + std::to_string(reconciled) + " reconciled with the catalog.");
   RunOutcome out;
   out.run = run_to_json(db, run_id);
   return out;
@@ -1070,7 +1269,12 @@ RunOutcome DiscoveryService::run_feed(Database& db, const std::string& trigger, 
     baseline_url = q.text(2);
   }
   const auto by = actor_role + ":" + actor_id;
-  if (feed_url.empty()) {
+  // A configured collector command takes precedence over the feed URL. The source ID
+  // decides when a run sets a new baseline and which listing size it is compared with.
+  const bool collector = !config_.discovery_collector_command.empty();
+  const std::string source_id =
+      collector ? std::string("collector:") + (cinejoy_collector(config_) ? "cinejoy" : "command") : feed_url;
+  if (source_id.empty()) {
     // No permitted source: record the check so the panel shows the schedule is alive.
     const auto now = now_ms();
     Transaction tx(db);
@@ -1080,8 +1284,8 @@ RunOutcome DiscoveryService::run_feed(Database& db, const std::string& trigger, 
         .bind(1, trigger)
         .bind(2, now)
         .bind(3,
-              "No permitted listing is configured. CineJoy offers no feed or API that may be read automatically; add a "
-              "partner feed URL or import a CSV file.")
+              "No listing source is configured. Set DISCOVERY_COLLECTOR_COMMAND (the CineJoy collector needs Node.js and "
+              "a Chromium browser on the server), add a partner feed URL, or import a CSV file.")
         .bind(4, by)
         .run();
     const auto id = db.last_insert_rowid();
@@ -1095,10 +1299,12 @@ RunOutcome DiscoveryService::run_feed(Database& db, const std::string& trigger, 
   const auto run_id = *started.run_id;
   int attempts = 0;
   try {
-    const auto deadline = now_ms() + kMaxRunMs;
-    const auto feed_origin = origin_of(feed_url);
+    // A collector renders pages in a browser, so it gets most of the lock lease.
+    const auto deadline = now_ms() + (collector ? kLockLeaseMs - 60 * 1000 : kMaxRunMs);
+    const auto feed_origin = collector ? std::string() : origin_of(feed_url);
     std::vector<DiscoveryEntry> entries;
-    std::string url = feed_url;
+    std::string coverage;
+    std::string url = collector ? source_id : feed_url;
     int pages = 0;
     std::set<std::string> visited;
     while (!url.empty()) {
@@ -1111,9 +1317,21 @@ RunOutcome DiscoveryService::run_feed(Database& db, const std::string& trigger, 
       FetchResponse r;
       for (int attempt = 1; attempt <= kMaxAttempts; ++attempt) {
         ++attempts;
-        r = fetcher_(url, config_.discovery_feed_token);
+        if (collector) {
+          // Renew the lease before each attempt, then bound the attempt by what is left.
+          db.prepare("UPDATE discovery_state SET lock_expires_at = ?2 WHERE id = 1 AND lock_run_id = ?1;")
+              .bind(1, run_id)
+              .bind(2, now_ms() + kLockLeaseMs)
+              .run();
+          const auto left_s = static_cast<int>(std::max<std::int64_t>(1, (deadline - now_ms()) / 1000));
+          r = run_collector(config_.discovery_collector_command,
+                            std::min(config_.discovery_collector_timeout_seconds, left_s));
+        } else {
+          r = fetcher_(url, config_.discovery_feed_token);
+        }
         if (r.status == 200 && !r.too_large) break;
-        const bool retryable = !r.too_large && (r.status == 0 || r.status == 408 || r.status == 429 || r.status >= 500);
+        const bool retryable = !r.too_large && r.retry_after_seconds >= 0 &&
+                               (r.status == 0 || r.status == 408 || r.status == 429 || r.status >= 500);
         if (!retryable || attempt == kMaxAttempts || now_ms() >= deadline) break;
         std::int64_t delay = static_cast<std::int64_t>(config_.discovery_retry_base_ms) << (attempt - 1);
         if (r.retry_after_seconds > 0 && config_.discovery_retry_base_ms > 0) {
@@ -1131,7 +1349,10 @@ RunOutcome DiscoveryService::run_feed(Database& db, const std::string& trigger, 
       if (r.status != 200) {
         std::string code = "source_unavailable";
         std::string message;
-        if (r.status == 0) {
+        if (collector) {
+          if (r.retry_after_seconds < 0) code = "structure_changed";
+          message = "The listing collector failed (" + r.error + ").";
+        } else if (r.status == 0) {
           message = "The listing could not be reached (" + r.error + ").";
         } else if (r.status == 401 || r.status == 403) {
           code = "source_denied";
@@ -1155,8 +1376,9 @@ RunOutcome DiscoveryService::run_feed(Database& db, const std::string& trigger, 
       auto parsed = parse_feed_json(r.body);
       if (!parsed.ok) return finish_failed(db, run_id, parsed.error_code, parsed.error_message, attempts);
       for (auto& e : parsed.entries) entries.push_back(std::move(e));
+      if (!parsed.coverage.empty()) coverage = parsed.coverage;
       url.clear();
-      if (!parsed.next_url.empty()) {
+      if (!collector && !parsed.next_url.empty()) {
         if (origin_of(parsed.next_url) != feed_origin ||
             !check_feed_url(parsed.next_url, config_.is_production()).empty()) {
           return finish_failed(db, run_id, "structure_changed",
@@ -1170,7 +1392,7 @@ RunOutcome DiscoveryService::run_feed(Database& db, const std::string& trigger, 
                            "The listing returned no items. The catalog and earlier results were left unchanged.",
                            attempts);
     }
-    if (baseline_url == feed_url && previous_items >= kSuspiciousMinimum &&
+    if (baseline_url == source_id && previous_items >= kSuspiciousMinimum &&
         static_cast<std::int64_t>(entries.size()) * 2 < previous_items) {
       return finish_failed(db, run_id, "suspicious_drop",
                            "The listing shrank from " + std::to_string(previous_items) + " to " +
@@ -1178,7 +1400,7 @@ RunOutcome DiscoveryService::run_feed(Database& db, const std::string& trigger, 
                                " items, which looks like an outage or a format change. Nothing was changed.",
                            attempts);
     }
-    return apply(db, run_id, "feed", feed_url, entries, attempts);
+    return apply(db, run_id, "feed", source_id, entries, attempts, coverage);
   } catch (const std::exception& error) {
     return finish_failed(db, run_id, "internal_error", std::string("The run stopped: ") + error.what(), attempts);
   }
@@ -1200,7 +1422,7 @@ RunOutcome DiscoveryService::import_csv(Database& db, const std::string& body, c
       out.message = message;
       return out;
     }
-    auto out = apply(db, run_id, "csv", "", parsed.entries, 1);
+    auto out = apply(db, run_id, "csv", "", parsed.entries, 1, "");
     out.run["skippedRows"] = parsed.row_errors;
     out.run["invalidRows"] = parsed.invalid_rows;
     return out;
@@ -1231,14 +1453,17 @@ json DiscoveryService::health(Database& db, bool owner, std::int64_t now) {
     schedule["nextRunAt"] = next_daily_run(now, config_.discovery_hour, config_.discovery_minute, config_.discovery_timezone);
   }
   schedule["state"] = !enabled ? "disabled" : paused ? "paused" : scheduler_active.load() ? "active" : "configured";
-  json source{{"configured", !feed_url.empty()},
-              {"kind", feed_url.empty() ? "none" : "partner_feed"},
-              {"label", st.text(1)}};
+  const bool collector = !config_.discovery_collector_command.empty();
+  json source{{"configured", collector || !feed_url.empty()},
+              {"kind", collector ? (cinejoy_collector(config_) ? "cinejoy_collector" : "collector")
+                                 : feed_url.empty() ? "none" : "partner_feed"},
+              {"label", collector ? (cinejoy_collector(config_) ? "CineJoy public listing (collector)" : "Listing collector")
+                                  : st.text(1)}};
   if (owner) {
     source["feedUrl"] = redact_url(feed_url);
     source["tokenConfigured"] = !config_.discovery_feed_token.empty();
   }
-  json out{{"cinejoy", cinejoy_status()},
+  json out{{"cinejoy", cinejoy_status(config_)},
            {"source", source},
            {"schedule", schedule},
            {"baselineAt", opt_i64(st, 3)},
@@ -1247,8 +1472,7 @@ json DiscoveryService::health(Database& db, bool owner, std::int64_t now) {
   auto last = db.prepare("SELECT id FROM discovery_runs ORDER BY id DESC LIMIT 1;");
   out["lastRun"] = last.step() ? run_to_json(db, last.int64(0)) : json(nullptr);
   auto ok = db.prepare(
-      "SELECT id FROM discovery_runs WHERE status IN ('succeeded', 'baseline') AND channel = 'feed'"
-      " ORDER BY id DESC LIMIT 1;");
+      "SELECT id FROM discovery_runs WHERE status IN ('succeeded', 'baseline') ORDER BY id DESC LIMIT 1;");
   out["lastSuccessfulRun"] = ok.step() ? run_to_json(db, ok.int64(0)) : json(nullptr);
   auto counts = db.prepare(
       "SELECT"
@@ -1259,7 +1483,15 @@ json DiscoveryService::health(Database& db, bool owner, std::int64_t now) {
       " (SELECT COUNT(*) FROM discovery_flags WHERE resolved_at IS NULL),"
       " (SELECT COUNT(*) FROM discovery_items WHERE status = 'drafted'),"
       " (SELECT COUNT(*) FROM discovery_items WHERE status = 'duplicate'),"
-      " (SELECT COUNT(*) FROM discovery_items);");
+      " (SELECT COUNT(*) FROM discovery_items),"
+      " (SELECT COUNT(*) FROM discovery_items WHERE status = 'published'),"
+      " (SELECT COUNT(*) FROM discovery_items WHERE kind = 'movie'),"
+      " (SELECT COUNT(*) FROM discovery_items WHERE kind = 'series'),"
+      " (SELECT COUNT(*) FROM discovery_items WHERE kind = 'episode'),"
+      " (SELECT COUNT(*) FROM discovery_items WHERE kind = 'episode' AND status IN ('matched', 'drafted', 'published')"
+      "   AND COALESCE(draft_episode_id, matched_episode_id) IS NOT NULL),"
+      " (SELECT COUNT(*) FROM discovery_runs WHERE status IN ('failed', 'interrupted')"
+      "   AND id > COALESCE((SELECT MAX(id) FROM discovery_runs WHERE status IN ('succeeded', 'baseline')), 0));");
   counts.step();
   out["pending"] = {{"newMovies", counts.int64(0)},
                     {"newSeries", counts.int64(1)},
@@ -1269,8 +1501,17 @@ json DiscoveryService::health(Database& db, bool owner, std::int64_t now) {
                     {"drafts", counts.int64(5)},
                     {"duplicates", counts.int64(6)},
                     {"total", counts.int64(7)},
+                    {"published", counts.int64(8)},
+                    {"awaitingReview", counts.int64(0) + counts.int64(1) + counts.int64(2) + counts.int64(3)},
                     {"needsAttention", counts.int64(0) + counts.int64(1) + counts.int64(2) + counts.int64(3) +
                                            counts.int64(4)}};
+  // Totals since the first check: what was discovered, added to the catalog and published.
+  out["totals"] = {{"moviesDiscovered", counts.int64(9)},
+                   {"seriesDiscovered", counts.int64(10)},
+                   {"episodesDiscovered", counts.int64(11)},
+                   {"episodesAdded", counts.int64(12)},
+                   {"titlesPublished", counts.int64(8)},
+                   {"failedSinceLastSuccess", counts.int64(13)}};
   json runs = json::array();
   auto recent = db.prepare("SELECT id FROM discovery_runs ORDER BY id DESC LIMIT 10;");
   while (recent.step()) runs.push_back(run_to_json(db, recent.int64(0)));
@@ -1604,6 +1845,28 @@ OwnerResult DiscoveryService::create_draft(Database& db, OwnerCatalog& owner, st
   }
   const auto now = now_ms();
   Transaction tx(db);
+  // The draft keeps the listing's release date and when the title was first discovered,
+  // apart from its publication date (set when it is first published).
+  {
+    auto d = db.prepare("SELECT release_date, first_seen_at FROM discovery_items WHERE id = ?1;");
+    d.bind(1, id);
+    d.step();
+    const auto release = d.text(0);
+    const auto first_seen = d.int64(1);
+    if (draft_episode.empty()) {
+      db.prepare("UPDATE titles SET release_date = ?2, first_discovered_at = COALESCE(first_discovered_at, ?3) WHERE id = ?1;")
+          .bind(1, draft_title)
+          .bind(2, release)
+          .bind(3, first_seen)
+          .run();
+    } else {
+      db.prepare("UPDATE episodes SET release_date = ?2, first_discovered_at = COALESCE(first_discovered_at, ?3) WHERE id = ?1;")
+          .bind(1, draft_episode)
+          .bind(2, release)
+          .bind(3, first_seen)
+          .run();
+    }
+  }
   db.prepare(
         "UPDATE discovery_items SET status = 'drafted', draft_title_id = ?2, draft_episode_id = ?3, review_reason = '',"
         " updated_at = ?4 WHERE id = ?1;")

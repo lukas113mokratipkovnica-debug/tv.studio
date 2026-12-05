@@ -149,7 +149,7 @@ function SourceCard({ health, onChanged, onImported }: { health: SyncHealth; onC
     <Card title="Sources" testId="sync-sources">
       <div className="callout" data-testid="cinejoy-card">
         <h3 className="card__subtitle">
-          CineJoy <span className="badge badge--acknowledged">{health.cinejoy.label}</span>
+          CineJoy <span className={`badge ${health.cinejoy.status === 'connected' ? 'badge--resolved' : 'badge--acknowledged'}`}>{health.cinejoy.label}</span>
         </h3>
         <p className="small">{health.cinejoy.summary}</p>
         <p className="muted small">{health.cinejoy.fields}</p>
@@ -576,7 +576,7 @@ function CandidateDetail({ itemId, onClose, onChanged }: { itemId: number; onClo
           </div>
           <div>
             <dt>Channel</dt>
-            <dd>{item.channel === 'csv' ? 'CSV import' : 'Partner feed'}</dd>
+            <dd>{item.channel === 'csv' ? 'CSV import' : 'Daily listing check (feed or collector)'}</dd>
           </div>
         </dl>
         {item.reviewReason && <p className="callout small">{item.reviewReason}</p>}
