@@ -917,3 +917,63 @@
   border-radius: 3px;
   object-fit: contain;
 }
+
+/* ---------- Source and artwork (Content Library) ---------- */
+.artwork-provenance {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: var(--s3);
+  margin: var(--s3) 0;
+}
+
+.provenance {
+  display: grid;
+  grid-template-columns: 96px 1fr;
+  gap: var(--s2);
+  align-items: start;
+}
+
+.provenance--backdrop {
+  grid-template-columns: 160px 1fr;
+}
+
+.provenance__text p {
+  margin: 0 0 6px;
+  overflow-wrap: anywhere;
+}
+
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+  margin-top: var(--s2);
+}
+
+.suggestions {
+  margin: var(--s2) 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.artwork-attention {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.artwork-attention li {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 520px) {
+  .provenance,
+  .provenance--backdrop {
+    grid-template-columns: 1fr;
+  }
+}

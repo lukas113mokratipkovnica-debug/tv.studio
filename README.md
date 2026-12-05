@@ -69,7 +69,7 @@ is `/home/user/tv.studio` in the workspace.
    Claude runs `npm run dev`. Expected result: the log shows
    `MILF Studios API listening on http://127.0.0.1:8080` and
    `MILF Studios is starting at http://127.0.0.1:5173`, and
-   `curl -s http://127.0.0.1:5173/api/health` prints `{"schemaVersion":6,"status":"ok"}`.
+   `curl -s http://127.0.0.1:5173/api/health` prints `{"schemaVersion":7,"status":"ok"}`.
 
 4. **Play the first movie.** Type:
 
@@ -408,6 +408,7 @@ you click **Deploy Blueprint**. No other paid service is used.
 | `MEDIA_ALLOWED_ORIGINS` | only for video hosted on another HTTPS site | `https://cdn.example.com` |
 | `DISCOVERY_COLLECTOR_COMMAND` | already set by `render.yaml`: the daily CineJoy check | `node /app/scripts/cinejoy-collect.mjs --format feed` |
 | `DISCOVERY_FEED_TOKEN` | only for a partner feed that needs a key (mark it secret) | from your partner |
+| `TMDB_READ_ACCESS_TOKEN` | for posters, backdrops and episode stills from TMDB (secret; see "Artwork from TMDB") | your TMDB API Read Access Token |
 | `SEED_DEMO_CONTENT` | set `false` before the first deploy to start with an empty catalog | `false` |
 
 Passwords are never environment variables: you set them in the Shell (step 5).
@@ -419,13 +420,16 @@ Passwords are never environment variables: you set them in the Shell (step 5).
    to deploy: `main` once this work is merged, or the branch it is on now
    (`claude/milf-studios-cloud-setup-ld698x`). Render reads `render.yaml`.
 3. Review the screen: one web service `milf-studios` (Docker, Starter) with the disk
-   `milf-studios-data` mounted at `/var/data`. Render asks for no values. Click
-   **Deploy Blueprint**: this is the step that starts billing.
+   `milf-studios-data` mounted at `/var/data`. Render asks for one optional value,
+   `TMDB_READ_ACCESS_TOKEN` (marked `sync: false` in `render.yaml`, so it is never in
+   Git): paste your TMDB API Read Access Token there, or leave it empty and add it
+   later (see "Artwork from TMDB"). Click **Deploy Blueprint**: this is the step that
+   starts billing.
 4. **Wait for the first deploy** (about 10 to 20 minutes: it builds the site, compiles
    and tests the API, and renders the demo videos). In **Logs** you will see
    `First start: creating the database and importing the demo catalog (one time).`
    followed by the server starting. The deploy turns **Live** when `/api/health` answers
-   `{"schemaVersion":6,"status":"ok"}` (it only answers after the database migrations
+   `{"schemaVersion":7,"status":"ok"}` (it only answers after the database migrations
    have finished).
 5. **Create your owner credential privately.** Open the service's **Shell** tab and run:
 
@@ -445,6 +449,10 @@ Passwords are never environment variables: you set them in the Shell (step 5).
    04:00 Europe/Zagreb in UTC. To fill the review queue now instead of waiting, click
    **Run now** (about 5 to 10 minutes). Nothing it finds is published until you add a
    source, confirm the rights and pass the playback check.
+
+8. **Check the TMDB token** (if you entered one). In the **Shell** tab run
+   `milf-studios-api artwork-check`. Expected: `TMDB: authenticated (HTTP 200)`. The
+   token itself is never printed.
 
 ### Check it on your iPhone
 
@@ -592,7 +600,7 @@ cp /opt/milf-studios/deploy/systemd/milf-studios-api.service /etc/systemd/system
 systemctl daemon-reload
 systemctl enable --now milf-studios-api
 systemctl status milf-studios-api --no-pager    # shows "active (running)"
-curl -s http://127.0.0.1:8080/api/health         # {"schemaVersion":6,"status":"ok"}
+curl -s http://127.0.0.1:8080/api/health         # {"schemaVersion":7,"status":"ok"}
 ```
 
 ### 4.5 nginx and HTTPS
@@ -612,7 +620,7 @@ it automatically (`systemctl list-timers | grep certbot` shows the renewal timer
 
 ```bash
 curl -s https://tv.milf-studios.com/api/health
-# {"schemaVersion":6,"status":"ok"}
+# {"schemaVersion":7,"status":"ok"}
 curl -sI http://tv.milf-studios.com | head -n 1
 # HTTP/1.1 301 Moved Permanently (redirect to HTTPS)
 curl -s -o /dev/null -w '%{http_code} %{content_type}\n' -H 'Range: bytes=0-99' https://tv.milf-studios.com/media/library/<a-title-id>/video.mp4
@@ -862,6 +870,48 @@ player pages (`/watch/…`), images or viewer data.
   `source_denied`, `structure_changed` (pages or feed no longer as expected; collector
   exit code 4), `empty_listing`, `suspicious_drop`, `run_in_progress`. A failed or empty
   run never removes anything. `milf-studios-api sync-status` prints the same summary.
+
+## Artwork from TMDB
+
+Posters, backdrops and episode stills come from TMDB, looked up by each title's stable
+ID (`tmdb:movie:<id>` or `tmdb:series:<id>`, taken from the catalog check), never by name.
+Before importing, the server checks that TMDB's record has the same title (or original
+title) and a release year within one year; otherwise the placement goes to review. CineJoy's
+images are never used: CineJoy publishes no reuse terms.
+
+**The token.** The backend reads `TMDB_READ_ACCESS_TOKEN`: the **API Read Access Token**
+from themoviedb.org → Settings → API (the long token, not the short "API Key"). It is
+sent only by the server, as `Authorization: Bearer …`; it is never stored in the
+database, written to logs, returned by the API or included in the web bundle.
+
+- *Your own computer:* put `TMDB_READ_ACCESS_TOKEN=<token>` in `.env` (gitignored) with
+  a text editor, then restart the API (`npm run stop`, `npm run dev`).
+- *Claude Code cloud environment:* save the token as a **network secret** for host
+  `api.themoviedb.org` (environment menu in the session's title bar → Edit → Network
+  secrets, Bearer). The network proxy adds it to the server's requests, so `.env` only
+  holds a placeholder (`TMDB_READ_ACCESS_TOKEN=proxy-injected`) that turns the provider on.
+- *Render:* service → **Environment** → **Add Environment Variable**, key
+  `TMDB_READ_ACCESS_TOKEN`, paste the value, then **Save, rebuild, and deploy** (the
+  running service only reads it after that deploy).
+
+Check it with `milf-studios-api artwork-check` (one request to TMDB's `/authentication`).
+
+**What it does.** A new draft gets its artwork at once; the daily catalog check (04:00
+Europe/Zagreb) refreshes the rest. Each placement is recorded with its provider, source
+URL, attribution, reuse status and content hash. Originals are kept once per hash in
+`MEDIA_ROOT/artwork/originals/`; the site serves resized variants (posters 240 to 720 px
+for mobile and desktop cards, backdrops 640 to 1920 px for the hero, stills 320 and 640).
+A portrait image is never used as a backdrop, and a wide one never as a poster.
+
+**Owner choices win.** Uploaded or linked artwork, artwork imported with a title folder,
+and anything the owner removed are kept on every sync. Lock or unlock any placement in
+Owner Panel → Catalog → the title → *Source and artwork*; that panel also shows the
+listing page (`source_page_url`, kept apart from playback sources), lets you correct the
+TMDB match, and refresh artwork. Titles with no stable ID, a mismatched record or a
+failed download show the branded placeholder and are listed in Catalog Sync → *Artwork*.
+
+Commands: `milf-studios-api artwork-refresh [--title <id>] [--force]` and
+`milf-studios-api artwork-status`.
 
 ## Reference
 

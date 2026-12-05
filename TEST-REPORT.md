@@ -5,6 +5,49 @@ the Claude Code cloud workspace (Linux, Chromium 1.63 build) against **isolated 
 instances**: a temporary database and media folder under `var/test/`, and random owner and
 moderator passwords that exist only in the test process's memory.
 
+## TMDB artwork and broken-poster diagnosis (2026-12-05)
+
+**Environment:** Claude Code cloud workspace, development database only
+(`var/data/milf-studios.sqlite3`, migrated to schema 7; backup `*.pre-v7-*.bak`). No live
+site exists yet, so every page check below was made **locally** against the production
+build (`npm run build`, served by the API with `WEB_ROOT=dist`).
+
+**Token:** the backend reads `TMDB_READ_ACCESS_TOKEN`. Here the token is a network secret
+for `api.themoviedb.org` injected by the environment's proxy; `.env` holds only the
+placeholder `proxy-injected`. `milf-studios-api artwork-check` → `TMDB: authenticated (HTTP 200)`.
+The token never appears in the repository, logs, API responses or `dist/`.
+
+**Screenshot diagnosis.** Our Shows route `/browse?type=series` has the page title
+"Series | MILF Studios" and the MILF Studios wordmark; no "CineJoy" text appears. Every poster answered
+HTTP 200 `image/jpeg` with `naturalWidth` > 0 at 390 px and 1440 px, after scrolling, and after reload.
+The described screenshot (header "Cinejoy", broken-image icons with alt text, Season
+badges) is CineJoy's own `/series` page. Our collector opens that page with image downloads blocked,
+which renders exactly that (reproduced). It is not our frontend. The Simpsons and Breaking Bad were
+review candidates (#94, #106), not catalog titles, so they could not appear on our Shows page.
+
+**Repair, real data (TMDB).** Breaking Bad (candidate #106, `tmdb:series:1396`, listing page
+https://cinejoy.pk/series/1396-breaking-bad-2008) was drafted with `sync-draft 106`. TMDB
+#1396 "Breaking Bad" (2008) matches the title and year. Poster 2000×3000 and backdrop
+3000×1688 were imported, along with the synopsis. A second run downloaded nothing (2 unchanged).
+The draft stays private because it has no authorized playback source; "Watch Now" shows
+"Not Available Yet". On a throwaway copy of the database (`var/tmp/verify-shows.sqlite3`) where the draft was
+marked visible, the Shows page showed the poster: HTTP 200 `image/jpeg`, naturalWidth > 0
+at 390 and 1440 px, and after reload. The title page showed the backdrop as the hero and the
+poster in its portrait slot.
+
+**Owner artwork kept, manual review.** The 5 demo titles (The Glass Harbor, Midnight
+Orchard, Paper Lanterns, Northbound Signal, Quiet Hours) keep their owner artwork (10
+placements). They have no stable ID. TMDB has no record for 4 of them; for Paper Lanterns
+it lists a different 2016 film (#517573), which is not applied.
+
+**Fixture tests** (`server/tests/test_main.cpp`, local fake TMDB server): a remake with the
+same name gets its own artwork; a multi-season series gets stills per season, and a missing
+still or backdrop becomes a placeholder; a broken image is recorded as failed; a portrait
+image is never used as a backdrop; a mismatched record goes to review; locked and owner
+artwork are kept, even with `--force` for locked art; identical bytes are stored once; a
+second run downloads nothing; a rejected token stops the run without changes; corrected
+matches; owner removal stays removed.
+
 ## Library catch-up and daily catalog check (2026-12-05)
 
 **Database updated: development only** (`var/data/milf-studios.sqlite3` in the cloud

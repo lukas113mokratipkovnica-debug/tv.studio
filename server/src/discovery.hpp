@@ -132,6 +132,7 @@ class DiscoveryService {
 
   // Health for both roles; owner adds settings and the feed URL (without its query).
   nlohmann::json health(Database& db, bool owner, std::int64_t now);
+  nlohmann::json health_core(Database& db, bool owner, std::int64_t now);
   OwnerResult update_settings(Database& db, const nlohmann::json& body, const AccessIdentity& actor);
 
   // status filter: "" (all), attention, new, needs_review, baseline, duplicate, in_catalog,

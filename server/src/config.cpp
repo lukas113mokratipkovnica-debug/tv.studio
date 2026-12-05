@@ -186,6 +186,12 @@ Config load_config() {
     throw std::runtime_error("DISCOVERY_COLLECTOR_TIMEOUT_SECONDS must be 1-840 (the run lock lasts 15 minutes).");
   }
 
+  c.tmdb_read_access_token = get("TMDB_READ_ACCESS_TOKEN", "");
+  c.tmdb_api_base = get("TMDB_API_BASE", c.tmdb_api_base);
+  c.tmdb_image_base = get("TMDB_IMAGE_BASE", c.tmdb_image_base);
+  while (!c.tmdb_api_base.empty() && c.tmdb_api_base.back() == '/') c.tmdb_api_base.pop_back();
+  while (!c.tmdb_image_base.empty() && c.tmdb_image_base.back() == '/') c.tmdb_image_base.pop_back();
+
   const auto secure = get("COOKIE_SECURE", "auto");
   c.cookie_secure = secure == "auto" ? c.is_production() : to_bool(secure);
 

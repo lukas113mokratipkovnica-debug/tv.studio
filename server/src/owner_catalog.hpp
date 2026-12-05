@@ -64,6 +64,13 @@ class OwnerCatalog {
   OwnerResult set_artwork(Database& db, const std::string& title_id, const std::string& kind, const nlohmann::json& body,
                           const AccessIdentity& actor);
 
+  // Correct a title's match: its stable ID (tmdb:movie:<id> / tmdb:series:<id>) and the
+  // public listing page it came from. Never touches playback sources.
+  OwnerResult set_links(Database& db, const std::string& title_id, const nlohmann::json& body, const AccessIdentity& actor);
+  // Lock or unlock one artwork placement; a locked placement is never replaced by a sync.
+  OwnerResult set_artwork_lock(Database& db, const std::string& title_id, const std::string& kind,
+                               const std::string& episode_id, bool locked, const AccessIdentity& actor);
+
   static constexpr size_t kMaxCaptionBytes = 2 * 1024 * 1024;
   static constexpr size_t kMaxArtworkBytes = 10 * 1024 * 1024;
 

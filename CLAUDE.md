@@ -70,6 +70,20 @@ the flag through `storageState` in `playwright.config.ts`; `tests/e2e/intro.spec
   `published_at` stay separate. Public catalog JSON is `no-cache` + ETag.
 - Tests: `server/tests/test_main.cpp` (sync scenarios), `tests/e2e/sync.spec.ts`.
 
+## Artwork from TMDB (do not break)
+- `server/src/artwork.cpp`: posters, backdrops, episode stills looked up by the title's stable
+  ID (`titles.external_key`, `tmdb:movie:<id>` / `tmdb:series:<id>`), never by name; the TMDB
+  record must match the title (normalized name, year within one) or the placement goes to
+  review. One row per placement in `artwork` (migration 7): status, provider, source URL,
+  attribution, reuse status, content hash, `locked`. Owner artwork and locked rows are never
+  replaced by a sync. Originals are stored once per hash in `MEDIA_ROOT/artwork/originals/`.
+- Token: `TMDB_READ_ACCESS_TOKEN` (server only, Bearer). Never log it, return it from the API,
+  put it in the web bundle or commit it; `.env.example` keeps it empty; `render.yaml` uses
+  `sync: false`. Tests use a fixture server and set it empty (`scripts/run-e2e.mjs`).
+- `titles.source_page_url` is the listing page (reference only); playback stays in
+  `media_sources` / `remote_sources`. Never use CineJoy images.
+- Tests: `server/tests/test_main.cpp` (artwork_*, stable_ids_keep_a_remake_apart_from_the_original).
+
 ## Private access rules
 - Private access is disabled until a password is set with `set-owner-password` /
   `set-moderator-password` (hidden prompt or `--password-stdin`; never an argument).

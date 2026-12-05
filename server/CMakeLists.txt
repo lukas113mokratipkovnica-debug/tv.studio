@@ -43,6 +43,7 @@ add_library(milf_core STATIC
   src/owner_catalog.cpp
   src/publication.cpp
   src/discovery.cpp
+  src/artwork.cpp
   src/web_security.cpp
   src/analytics.cpp
   src/catalog.cpp

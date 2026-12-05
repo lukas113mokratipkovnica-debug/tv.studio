@@ -772,6 +772,66 @@ void configure_server(httplib::Server& server, AppContext& app) {
     send_owner(res, app.owner.set_artwork(db(), req.path_params.at("id"), req.path_params.at("kind"), *body, *identity));
   });
 
+  // ---- Matches and artwork (owner) ------------------------------------------------------
+  // The TMDB token stays on the server: these routes return outcomes only.
+  server.Put("/api/owner/titles/:id/links", [db, &app, require_role, send_owner](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::owner, true);
+    if (!identity) return;
+    auto body = parse_body(req, res);
+    if (!body) return;
+    send_owner(res, app.owner.set_links(db(), req.path_params.at("id"), *body, *identity));
+  });
+  server.Put("/api/owner/titles/:id/artwork-lock", [db, &app, require_role, send_owner](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::owner, true);
+    if (!identity) return;
+    auto body = parse_body(req, res);
+    if (!body) return;
+    if (!body->contains("locked") || !(*body)["locked"].is_boolean() || !body->contains("kind") || !(*body)["kind"].is_string()) {
+      return send_error(res, 400, "invalid_body", "Send kind and locked (true or false).");
+    }
+    const auto episode = body->value("episodeId", std::string());
+    send_owner(res, app.owner.set_artwork_lock(db(), req.path_params.at("id"), (*body)["kind"].get<std::string>(), episode,
+                                               (*body)["locked"].get<bool>(), *identity));
+  });
+  server.Post("/api/owner/titles/:id/artwork-refresh", [db, &app, require_role, send_owner](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::owner, true);
+    if (!identity) return;
+    const auto& id = req.path_params.at("id");
+    auto detail = app.owner.title_detail(db(), id);
+    if (detail.status >= 400) return send_owner(res, detail);
+    bool force = false;
+    if (!req.body.empty()) {
+      auto body = parse_body(req, res);
+      if (!body) return;
+      force = body->value("force", false);
+    }
+    ArtworkOptions options;
+    options.title_id = id;
+    options.force = force;
+    const auto report = app.artwork.refresh(db(), options);
+    record_audit(db(), now_ms(), role_name(identity->role), identity->audit_id, "artwork.refreshed", id,
+                 std::to_string(report.imported) + " imported" + (force ? " (replace owner artwork that is not locked)" : ""));
+    json out = report.to_json();
+    out["title"] = app.owner.title_detail(db(), id).body;
+    send_json(res, report.error.empty() ? 200 : 502, out);
+  });
+  server.Get("/api/owner/titles/:id/artwork-suggestions", [db, &app, require_role](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::owner, false);
+    if (!identity) return;
+    auto q = db().prepare("SELECT kind, name, year FROM titles WHERE id = ?1;");
+    q.bind(1, req.path_params.at("id"));
+    if (!q.step()) return send_error(res, 404, "not_found", "Title not found.");
+    std::optional<int> year;
+    if (!q.is_null(2)) year = static_cast<int>(q.int64(2));
+    send_json(res, 200, {{"provider", app.artwork.provider_enabled() ? "tmdb" : "none"},
+                         {"suggestions", app.artwork.suggestions(q.text(0), q.text(1), year, 5)}});
+  });
+  server.Post("/api/owner/artwork/check", [&app, require_role](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::owner, true);
+    if (!identity) return;
+    send_json(res, 200, app.artwork.check_provider());
+  });
+
   // ---- Catalog Sync (daily catalog check) --------------------------------------------
   // Moderators: read-only health and candidate list (reduced fields) plus "flag a
   // mismatch". Settings, runs, imports, review, drafts, publication: owner only.

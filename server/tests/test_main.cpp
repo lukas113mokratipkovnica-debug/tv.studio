@@ -3,6 +3,8 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
+#include <mutex>
 #include <memory>
 #include <iostream>
 #include <string>
@@ -10,7 +12,10 @@
 #include <thread>
 #include <unistd.h>
 
+#include <httplib.h>
+
 #include "analytics.hpp"
+#include "artwork.hpp"
 #include "audit.hpp"
 #include "auth.hpp"
 #include "catalog.hpp"
@@ -22,6 +27,7 @@
 #include "migrations.hpp"
 #include "operations.hpp"
 #include "owner_catalog.hpp"
+#include "process.hpp"
 #include "web_security.hpp"
 #include "security.hpp"
 
@@ -1213,6 +1219,269 @@ TEST(scheduler_survives_errors_and_stops_promptly) {
   EXPECT(!service.scheduler_active.load());
   std::error_code ec;
   fs::remove_all(dir, ec);
+}
+
+
+// ---- Artwork from an authorized provider (fixture TMDB server on 127.0.0.1) -------------
+namespace {
+
+struct FakeTmdb {
+  httplib::Server server;
+  std::thread thread;
+  int port = 0;
+  fs::path images;
+  std::map<std::string, int> hits;
+  std::mutex mu;
+  std::string token = "fixture-token";
+
+  explicit FakeTmdb(const fs::path& dir) : images(dir / "img") {
+    fs::create_directories(images);
+    auto make = [&](const std::string& name, const std::string& color, const std::string& size) {
+      run_process({"ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "color=c=" + color + ":s=" + size,
+                   "-frames:v", "1", (images / name).string()});
+    };
+    make("dune84-p.jpg", "red", "400x600");
+    make("dune84-b.jpg", "orange", "960x540");
+    make("dune21-p.jpg", "blue", "400x600");
+    make("dune21-b.jpg", "navy", "960x540");
+    make("hl-p.jpg", "green", "400x600");
+    make("hl-s1e1.jpg", "white", "640x360");
+    make("hl-s1e2.jpg", "gray", "640x360");
+    make("hl-s2e1.jpg", "black", "640x360");
+    make("tall.jpg", "purple", "400x600");
+    make("locked-p.jpg", "yellow", "400x600");
+    std::ofstream(images / "broken.jpg") << "this is not an image";
+    const std::map<std::string, std::string> api = {
+        {"/3/movie/100", R"({"title":"Dune","original_title":"Dune","release_date":"1984-12-14","overview":"Paul Atreides on Arrakis.","poster_path":"/dune84-p.jpg","backdrop_path":"/dune84-b.jpg"})"},
+        {"/3/movie/200", R"({"title":"Dune","release_date":"2021-09-15","poster_path":"/dune21-p.jpg","backdrop_path":"/dune21-b.jpg"})"},
+        {"/3/tv/300", R"({"name":"Harbor Lights","first_air_date":"2019-03-01","poster_path":"/hl-p.jpg","backdrop_path":null})"},
+        {"/3/tv/300/season/1", R"({"episodes":[{"episode_number":1,"still_path":"/hl-s1e1.jpg","overview":"Pilot."},{"episode_number":2,"still_path":"/hl-s1e2.jpg"}]})"},
+        {"/3/tv/300/season/2", R"({"episodes":[{"episode_number":1,"still_path":"/hl-s2e1.jpg"},{"episode_number":2,"still_path":null}]})"},
+        {"/3/movie/400", R"({"title":"Broken Reel","release_date":"2020-01-01","poster_path":"/broken.jpg","backdrop_path":"/tall.jpg"})"},
+        {"/3/movie/500", R"({"title":"Someone Else's Film","release_date":"2020-01-01","poster_path":"/dune84-p.jpg"})"},
+        {"/3/movie/600", R"({"title":"Locked Film","release_date":"2022-01-01","poster_path":"/locked-p.jpg","backdrop_path":"/dune84-b.jpg"})"},
+    };
+    server.Get(R"(/3/.*)", [this, api](const httplib::Request& req, httplib::Response& res) {
+      {
+        std::lock_guard<std::mutex> lock(mu);
+        ++hits[req.path];
+      }
+      if (req.get_header_value("Authorization") != "Bearer " + token) {
+        res.status = 401;
+        res.set_content(R"({"success":false,"status_code":7})", "application/json");
+        return;
+      }
+      if (req.path == "/3/authentication") return res.set_content(R"({"success":true})", "application/json");
+      const auto it = api.find(req.path);
+      if (it == api.end()) {
+        res.status = 404;
+        return res.set_content(R"({"success":false})", "application/json");
+      }
+      res.set_content(it->second, "application/json");
+    });
+    server.Get(R"(/t/p/original/([a-z0-9-]+\.jpg))", [this](const httplib::Request& req, httplib::Response& res) {
+      {
+        std::lock_guard<std::mutex> lock(mu);
+        ++hits[req.path];
+      }
+      std::ifstream in(images / req.matches[1].str(), std::ios::binary);
+      if (!in) {
+        res.status = 404;
+        return;
+      }
+      res.set_content(std::string(std::istreambuf_iterator<char>(in), {}), "image/jpeg");
+    });
+    port = server.bind_to_any_port("127.0.0.1");
+    thread = std::thread([this] { server.listen_after_bind(); });
+    server.wait_until_ready();
+  }
+  ~FakeTmdb() {
+    server.stop();
+    if (thread.joinable()) thread.join();
+  }
+  int image_hits() {
+    std::lock_guard<std::mutex> lock(mu);
+    int n = 0;
+    for (const auto& [path, count] : hits) {
+      if (path.rfind("/t/p/", 0) == 0) n += count;
+    }
+    return n;
+  }
+};
+
+struct ArtworkFixture {
+  TempDb t;
+  FakeTmdb tmdb{t.dir};
+  Config config = test_config();
+  ArtworkFixture() {
+    config.media_root = t.dir / "media";
+    config.tmdb_read_access_token = tmdb.token;
+    config.tmdb_api_base = "http://127.0.0.1:" + std::to_string(tmdb.port) + "/3";
+    config.tmdb_image_base = "http://127.0.0.1:" + std::to_string(tmdb.port) + "/t/p/original";
+    t.db->exec(R"SQL(
+INSERT INTO titles (id, kind, name, synopsis, year, created_at, updated_at, poster_mode, backdrop_mode, external_key) VALUES
+  ('dune-1984', 'movie', 'Dune', '', 1984, 1, 1, 'none', 'none', 'tmdb:movie:100'),
+  ('dune-2021', 'movie', 'Dune', 'Owner synopsis.', 2021, 1, 1, 'none', 'none', 'tmdb:movie:200'),
+  ('harbor-lights', 'series', 'Harbor Lights', '', 2019, 1, 1, 'none', 'none', 'tmdb:series:300'),
+  ('broken-reel', 'movie', 'Broken Reel', '', 2020, 1, 1, 'none', 'none', 'tmdb:movie:400'),
+  ('wrong-match', 'movie', 'Midnight Orchard', '', 2025, 1, 1, 'none', 'none', 'tmdb:movie:500'),
+  ('locked-film', 'movie', 'Locked Film', '', 2022, 1, 1, 'library', 'library', 'tmdb:movie:600'),
+  ('no-id', 'movie', 'Paper Lanterns', '', 2024, 1, 1, 'none', 'none', '');
+INSERT INTO episodes (id, title_id, season_number, episode_number, name, synopsis, runtime_seconds) VALUES
+  ('harbor-lights-s01e01', 'harbor-lights', 1, 1, 'Episode 1', '', 1),
+  ('harbor-lights-s01e02', 'harbor-lights', 1, 2, 'Episode 2', '', 1),
+  ('harbor-lights-s02e01', 'harbor-lights', 2, 1, 'Episode 1', '', 1),
+  ('harbor-lights-s02e02', 'harbor-lights', 2, 2, 'Episode 2', '', 1);
+-- Owner artwork: the poster is locked, the backdrop is the owner's but unlocked.
+INSERT INTO artwork (title_id, episode_id, kind, status, provider, reuse_status, locked, updated_at) VALUES
+  ('locked-film', '', 'poster', 'owner', 'Owner upload', 'owner_supplied', 1, 1),
+  ('locked-film', '', 'backdrop', 'owner', 'Owner library', 'owner_supplied', 0, 1);
+)SQL");
+  }
+  std::string field(const std::string& title, const std::string& episode, const std::string& kind, const std::string& column) {
+    // column is one of the fixed names used below, never user input.
+    auto q = t.db->prepare("SELECT " + column + " FROM artwork WHERE title_id = ?1 AND episode_id = ?2 AND kind = ?3;");
+    q.bind(1, title).bind(2, episode).bind(3, kind);
+    return q.step() ? q.text(0) : "missing";
+  }
+  size_t originals() {
+    const auto dir = config.media_root / "artwork" / "originals";
+    if (!fs::exists(dir)) return 0;
+    return static_cast<size_t>(std::distance(fs::directory_iterator(dir), fs::directory_iterator()));
+  }
+};
+
+}  // namespace
+
+TEST(artwork_is_imported_by_stable_id_and_never_by_name) {
+  if (!program_available("ffmpeg")) return;
+  ArtworkFixture f;
+  ArtworkService service(f.config);
+  EXPECT(service.check_provider()["authenticated"].get<bool>());
+  auto report = service.refresh(*f.t.db, {});
+  EXPECT(report.error.empty());
+  // Remake with the same name: each title gets its own record's artwork.
+  EXPECT_EQ(f.field("dune-1984", "", "poster", "status"), std::string("provider"));
+  EXPECT_EQ(f.field("dune-2021", "", "poster", "status"), std::string("provider"));
+  EXPECT(f.field("dune-1984", "", "poster", "source_url").find("/dune84-p.jpg") != std::string::npos);
+  EXPECT(f.field("dune-2021", "", "poster", "source_url").find("/dune21-p.jpg") != std::string::npos);
+  EXPECT(f.field("dune-1984", "", "poster", "content_hash") != f.field("dune-2021", "", "poster", "content_hash"));
+  EXPECT_EQ(f.field("dune-1984", "", "poster", "reuse_status"), std::string("licensed"));
+  EXPECT(f.field("dune-1984", "", "poster", "attribution").find("TMDB") != std::string::npos);
+  EXPECT(fs::exists(f.config.media_root / "library" / "dune-1984" / "poster-240.jpg"));
+  EXPECT(fs::exists(f.config.media_root / "library" / "dune-1984" / "backdrop-1920.jpg"));
+  // Metadata: an empty synopsis is filled; the owner's text is kept.
+  auto syn = f.t.db->prepare("SELECT synopsis FROM titles WHERE id = ?1;");
+  syn.bind(1, "dune-1984");
+  syn.step();
+  EXPECT_EQ(syn.text(0), std::string("Paul Atreides on Arrakis."));
+  auto syn2 = f.t.db->prepare("SELECT synopsis FROM titles WHERE id = 'dune-2021';");
+  syn2.step();
+  EXPECT_EQ(syn2.text(0), std::string("Owner synopsis."));
+  // Multi-season series: stills per season and episode; a missing backdrop is a placeholder.
+  EXPECT_EQ(f.field("harbor-lights", "", "poster", "status"), std::string("provider"));
+  EXPECT_EQ(f.field("harbor-lights", "", "backdrop", "status"), std::string("placeholder"));
+  EXPECT_EQ(f.field("harbor-lights", "harbor-lights-s01e02", "episode_still", "status"), std::string("provider"));
+  EXPECT(f.field("harbor-lights", "harbor-lights-s02e01", "episode_still", "source_url").find("/hl-s2e1.jpg") != std::string::npos);
+  EXPECT_EQ(f.field("harbor-lights", "harbor-lights-s02e02", "episode_still", "status"), std::string("placeholder"));
+  EXPECT(fs::exists(f.config.media_root / "library" / "harbor-lights" / "harbor-lights-s02e01" / "still-640.jpg"));
+  EXPECT_EQ(count_rows(*f.t.db, "SELECT COUNT(*) FROM episodes WHERE title_id = 'harbor-lights' AND has_still = 1;"), 3);
+  auto bmode = f.t.db->prepare("SELECT backdrop_mode FROM titles WHERE id = 'harbor-lights';");
+  bmode.step();
+  EXPECT_EQ(bmode.text(0), std::string("none"));  // Placeholder shown; the poster is never stretched into the hero.
+  // Broken image: recorded as failed. A portrait image is never used as a backdrop.
+  EXPECT_EQ(f.field("broken-reel", "", "poster", "status"), std::string("failed"));
+  EXPECT_EQ(f.field("broken-reel", "", "backdrop", "status"), std::string("review"));
+  // A record that does not match the title (name or year) is not imported.
+  EXPECT_EQ(f.field("wrong-match", "", "poster", "status"), std::string("review"));
+  EXPECT(!fs::exists(f.config.media_root / "library" / "wrong-match" / "poster-240.jpg"));
+  // No stable ID: placeholder and review, even though the name exists elsewhere.
+  EXPECT_EQ(f.field("no-id", "", "poster", "status"), std::string("placeholder"));
+  // Owner artwork: locked and unlocked owner choices are both kept.
+  EXPECT_EQ(f.field("locked-film", "", "poster", "status"), std::string("owner"));
+  EXPECT_EQ(f.field("locked-film", "", "backdrop", "status"), std::string("owner"));
+  EXPECT(!fs::exists(f.config.media_root / "library" / "locked-film" / "poster-240.jpg"));
+  EXPECT_EQ(report.owner_kept, 1);
+  EXPECT_EQ(report.locked, 1);
+
+  // Second run: nothing downloaded, no new files, no duplicate rows.
+  const int hits = f.tmdb.image_hits();
+  const auto files = f.originals();
+  const auto rows = count_rows(*f.t.db, "SELECT COUNT(*) FROM artwork;");
+  auto again = service.refresh(*f.t.db, {});
+  EXPECT_EQ(again.imported, 0);
+  EXPECT_EQ(f.originals(), files);
+  EXPECT_EQ(count_rows(*f.t.db, "SELECT COUNT(*) FROM artwork;"), rows);
+  // Only the failed and review placements are fetched again.
+  EXPECT(f.tmdb.image_hits() - hits <= 2);
+
+  // Force replaces unlocked owner artwork, never a locked one.
+  ArtworkOptions force;
+  force.force = true;
+  force.title_id = "locked-film";
+  service.refresh(*f.t.db, force);
+  EXPECT_EQ(f.field("locked-film", "", "poster", "status"), std::string("owner"));
+  EXPECT_EQ(f.field("locked-film", "", "backdrop", "status"), std::string("provider"));
+  // Identical bytes are stored once: locked-film's backdrop is dune-1984's backdrop.
+  EXPECT_EQ(f.field("locked-film", "", "backdrop", "content_hash"), f.field("dune-1984", "", "backdrop", "content_hash"));
+  EXPECT_EQ(f.originals(), files);
+}
+
+TEST(artwork_owner_choices_and_corrected_matches) {
+  if (!program_available("ffmpeg")) return;
+  ArtworkFixture f;
+  ArtworkService service(f.config);
+  OwnerCatalog owner(f.config);
+  AccessIdentity id;
+  id.role = Role::owner;
+  id.audit_id = "OWN-TEST01";
+  service.refresh(*f.t.db, {});
+  // Lock the imported poster, then correct the match to another record: the lock holds.
+  EXPECT(owner.set_artwork_lock(*f.t.db, "dune-1984", "poster", "", true, id).status == 200);
+  EXPECT(owner.set_links(*f.t.db, "wrong-match", {{"externalKey", "tmdb:series:1"}}, id).status == 400);  // kind mismatch
+  EXPECT(owner.set_links(*f.t.db, "wrong-match", {{"externalKey", "tmdb:movie:100"}}, id).status == 409);  // taken
+  EXPECT(owner.set_links(*f.t.db, "dune-1984", {{"externalKey", "tmdb:movie:200"}}, id).status == 409);
+  EXPECT(owner.set_links(*f.t.db, "dune-2021", {{"externalKey", ""}}, id).status == 200);
+  EXPECT(owner.set_links(*f.t.db, "dune-1984", {{"externalKey", "tmdb:movie:200"}, {"sourcePageUrl", "https://listing.example/movie/200"}}, id).status == 200);
+  service.refresh(*f.t.db, {});
+  // The unlocked backdrop follows the corrected match; the locked poster stays.
+  EXPECT(f.field("dune-1984", "", "poster", "source_url").find("/dune84-p.jpg") != std::string::npos);
+  EXPECT_EQ(f.field("dune-1984", "", "backdrop", "status"), std::string("review"));  // 2021 record vs a 1984 title
+  auto detail = owner.title_detail(*f.t.db, "dune-1984").body;
+  EXPECT_EQ(detail["sourcePageUrl"].get<std::string>(), std::string("https://listing.example/movie/200"));
+  EXPECT(detail["artworkRecords"].size() >= 2);
+  // Removing artwork is an owner choice: locked placeholder, never refilled.
+  EXPECT(owner.set_artwork(*f.t.db, "harbor-lights", "poster", {{"mode", "none"}}, id).status == 200);
+  service.refresh(*f.t.db, {});
+  EXPECT_EQ(f.field("harbor-lights", "", "poster", "status"), std::string("placeholder"));
+  EXPECT_EQ(f.field("harbor-lights", "", "poster", "locked"), std::string("1"));
+  // A rejected token stops the run without changing anything.
+  Config bad = f.config;
+  bad.tmdb_read_access_token = "wrong";
+  const auto before = count_rows(*f.t.db, "SELECT COUNT(*) FROM artwork WHERE status = 'provider';");
+  ArtworkOptions all;
+  all.force = true;
+  auto denied = ArtworkService(bad).refresh(*f.t.db, all);
+  EXPECT(!denied.error.empty());
+  EXPECT(denied.error.find("wrong") == std::string::npos);  // The token is never echoed.
+  EXPECT_EQ(count_rows(*f.t.db, "SELECT COUNT(*) FROM artwork WHERE status = 'provider';"), before);
+  EXPECT(!ArtworkService(bad).check_provider()["authenticated"].get<bool>());
+}
+
+TEST(stable_ids_keep_a_remake_apart_from_the_original) {
+  SyncFixture f;
+  f.t.db->exec(
+      "INSERT INTO titles (id, kind, name, synopsis, year, created_at, updated_at, external_key) VALUES"
+      " ('dune-1984', 'movie', 'Dune', '', 1984, 1, 1, 'tmdb:movie:100');");
+  const std::string csv =
+      "id,type,title,year\n"
+      "tmdb:movie:100,movie,Dune,1984\n"
+      "tmdb:movie:200,movie,Dune,2021\n"
+      "tmdb:movie:300,movie,Dune,1984\n";
+  f.service->import_csv(*f.t.db, csv, "owner", "OWN-TEST01");
+  EXPECT_EQ(f.status_of("tmdb:movie:100"), std::string("in_catalog"));
+  EXPECT_EQ(f.status_of("tmdb:movie:200"), std::string("new"));           // the remake
+  EXPECT_EQ(f.status_of("tmdb:movie:300"), std::string("needs_review"));  // same name and year, other ID
 }
 
 int main() {

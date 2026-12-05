@@ -1,5 +1,7 @@
 #include "owner_catalog.hpp"
 
+#include "artwork.hpp"
+
 #include <algorithm>
 #include <array>
 #include <filesystem>
@@ -267,6 +269,29 @@ OwnerResult OwnerCatalog::title_detail(Database& db, const std::string& id) {
     q.bind(1, id);
     q.step();
     t["origin"] = q.text(0);
+  }
+  {
+    auto q = db.prepare("SELECT external_key, source_page_url FROM titles WHERE id = ?1;");
+    q.bind(1, id);
+    q.step();
+    t["externalKey"] = q.text(0);
+    t["sourcePageUrl"] = q.text(1);
+  }
+  {
+    json records = json::array();
+    auto q = db.prepare(
+        "SELECT episode_id, kind, status, provider, source_url, attribution, reuse_status, content_hash, width, height,"
+        " locked, detail, updated_at FROM artwork WHERE title_id = ?1 ORDER BY episode_id <> '', episode_id, kind;");
+    q.bind(1, id);
+    while (q.step()) {
+      records.push_back({{"episodeId", q.text(0)}, {"kind", q.text(1)}, {"status", q.text(2)}, {"provider", q.text(3)},
+                         {"sourceUrl", q.text(4)}, {"attribution", q.text(5)}, {"reuseStatus", q.text(6)},
+                         {"contentHash", q.text(7).substr(0, 12)},
+                         {"width", q.is_null(8) ? json(nullptr) : json(q.int64(8))},
+                         {"height", q.is_null(9) ? json(nullptr) : json(q.int64(9))}, {"locked", q.int64(10) != 0},
+                         {"detail", q.text(11)}, {"updatedAt", q.int64(12)}});
+    }
+    t["artworkRecords"] = records;
   }
   t["readiness"] = publication_readiness(db, id, std::nullopt).to_json();
   if (t["kind"] == "movie") {
@@ -610,6 +635,7 @@ OwnerResult OwnerCatalog::delete_episode(Database& db, const std::string& episod
   const std::int64_t now = now_ms();
   Transaction tx(db);
   db.prepare("DELETE FROM episodes WHERE id = ?1;").bind(1, episode_id).run();
+  db.prepare("DELETE FROM artwork WHERE episode_id = ?1;").bind(1, episode_id).run();
   touch_title(db, *title_id, now);
   audit(db, actor, now, "episode.deleted", *title_id + "/" + episode_id);
   tx.commit();
@@ -803,6 +829,110 @@ OwnerResult OwnerCatalog::delete_caption(Database& db, std::int64_t id, const Ac
   return title_detail(db, title_id);
 }
 
+namespace {
+
+// The owner's own artwork choice: recorded as owner-supplied and locked, so a sync never
+// replaces it (the owner can unlock it in the Content Library).
+void record_owner_artwork(Database& db, const std::string& title_id, const std::string& kind, const std::string& provider,
+                          const std::string& url, std::int64_t now) {
+  db.prepare(
+        "INSERT INTO artwork (title_id, episode_id, kind, status, provider, source_url, reuse_status, locked, updated_at)"
+        " VALUES (?1, '', ?2, 'owner', ?3, ?4, 'owner_supplied', 1, ?5)"
+        " ON CONFLICT (title_id, episode_id, kind) DO UPDATE SET status = 'owner', provider = excluded.provider,"
+        " source_url = excluded.source_url, attribution = '', reuse_status = 'owner_supplied', content_hash = '',"
+        " width = NULL, height = NULL, locked = 1, detail = '', updated_at = excluded.updated_at;")
+      .bind(1, title_id)
+      .bind(2, kind)
+      .bind(3, provider)
+      .bind(4, url)
+      .bind(5, now)
+      .run();
+}
+
+}  // namespace
+
+OwnerResult OwnerCatalog::set_links(Database& db, const std::string& title_id, const json& body, const AccessIdentity& actor) {
+  if (!is_valid_slug(title_id) || !title_exists(db, title_id)) return OwnerResult::fail(404, "not_found", "Title not found.");
+  std::string kind;
+  {
+    auto q = db.prepare("SELECT kind, external_key, source_page_url FROM titles WHERE id = ?1;");
+    q.bind(1, title_id);
+    q.step();
+    kind = q.text(0);
+  }
+  std::optional<std::string> key, page;
+  if (body.contains("externalKey")) {
+    if (!body["externalKey"].is_string()) return OwnerResult::fail(400, "invalid_key", "The stable ID must be text.");
+    key = body["externalKey"].get<std::string>();
+    if (!key->empty()) {
+      const auto ref = tmdb_ref(*key);
+      if (!ref) return OwnerResult::fail(400, "invalid_key", "Use a TMDB ID such as tmdb:movie:603 or tmdb:series:1396.");
+      if ((ref->first == "movie") != (kind == "movie")) {
+        return OwnerResult::fail(400, "invalid_key", "This title is a " + kind + "; use tmdb:" + (kind == "movie" ? "movie" : "series") + ":<id>.");
+      }
+      auto dup = db.prepare("SELECT id FROM titles WHERE external_key = ?1 AND id <> ?2;");
+      dup.bind(1, *key).bind(2, title_id);
+      if (dup.step()) return OwnerResult::fail(409, "duplicate_key", "Another title (" + dup.text(0) + ") already has this stable ID.");
+    }
+  }
+  if (body.contains("sourcePageUrl")) {
+    if (!body["sourcePageUrl"].is_string()) return OwnerResult::fail(400, "invalid_url", "The source page must be a URL.");
+    page = body["sourcePageUrl"].get<std::string>();
+    if (!page->empty() && (page->size() > 2048 || page->rfind("https://", 0) != 0)) {
+      return OwnerResult::fail(400, "invalid_url", "The source page must be an https:// address.");
+    }
+  }
+  if (!key && !page) return OwnerResult::fail(400, "nothing_to_change", "Send externalKey or sourcePageUrl.");
+  const auto now = now_ms();
+  Transaction tx(db);
+  if (key) {
+    db.prepare("UPDATE titles SET external_key = ?2, updated_at = ?3 WHERE id = ?1;").bind(1, title_id).bind(2, *key).bind(3, now).run();
+    // A corrected match: provider artwork that is not locked is looked up again.
+    db.prepare("UPDATE artwork SET status = 'placeholder', detail = 'Match changed; artwork is refreshed at the next run.'"
+               " WHERE title_id = ?1 AND locked = 0 AND status IN ('provider', 'review', 'failed');")
+        .bind(1, title_id)
+        .run();
+    audit(db, actor, now, "title.match_changed", title_id, key->empty() ? "cleared" : *key);
+  }
+  if (page) {
+    db.prepare("UPDATE titles SET source_page_url = ?2, updated_at = ?3 WHERE id = ?1;").bind(1, title_id).bind(2, *page).bind(3, now).run();
+    audit(db, actor, now, "title.source_page_changed", title_id, page->empty() ? "cleared" : "set");
+  }
+  tx.commit();
+  return title_detail(db, title_id);
+}
+
+OwnerResult OwnerCatalog::set_artwork_lock(Database& db, const std::string& title_id, const std::string& kind,
+                                           const std::string& episode_id, bool locked, const AccessIdentity& actor) {
+  if (!is_valid_slug(title_id) || !title_exists(db, title_id)) return OwnerResult::fail(404, "not_found", "Title not found.");
+  if (kind != "poster" && kind != "backdrop" && kind != "episode_still") {
+    return OwnerResult::fail(400, "invalid_kind", "Artwork must be poster, backdrop or episode_still.");
+  }
+  if ((kind == "episode_still") == episode_id.empty()) {
+    return OwnerResult::fail(400, "invalid_kind", "Episode stills need an episode; posters and backdrops do not.");
+  }
+  if (!episode_id.empty()) {
+    auto e = db.prepare("SELECT 1 FROM episodes WHERE id = ?1 AND title_id = ?2;");
+    e.bind(1, episode_id).bind(2, title_id);
+    if (!e.step()) return OwnerResult::fail(404, "not_found", "That episode is not part of this title.");
+  }
+  const auto now = now_ms();
+  Transaction tx(db);
+  db.prepare(
+        "INSERT INTO artwork (title_id, episode_id, kind, status, provider, reuse_status, locked, detail, updated_at)"
+        " VALUES (?1, ?2, ?3, 'placeholder', '', 'not_authorized', ?4, '', ?5)"
+        " ON CONFLICT (title_id, episode_id, kind) DO UPDATE SET locked = excluded.locked, updated_at = excluded.updated_at;")
+      .bind(1, title_id)
+      .bind(2, episode_id)
+      .bind(3, kind)
+      .bind(4, locked ? 1 : 0)
+      .bind(5, now)
+      .run();
+  audit(db, actor, now, locked ? "artwork.locked" : "artwork.unlocked", title_id, episode_id.empty() ? kind : episode_id);
+  tx.commit();
+  return title_detail(db, title_id);
+}
+
 OwnerResult OwnerCatalog::upload_artwork(Database& db, const std::string& title_id, const std::string& kind,
                                          const std::string& body, const AccessIdentity& actor) {
   if (!is_valid_slug(title_id) || !title_exists(db, title_id)) return OwnerResult::fail(404, "not_found", "Title not found.");
@@ -830,6 +960,7 @@ OwnerResult OwnerCatalog::upload_artwork(Database& db, const std::string& title_
       .bind(1, now)
       .bind(2, title_id)
       .run();
+  record_owner_artwork(db, title_id, kind, "Owner upload", "", now);
   audit(db, actor, now, "artwork.uploaded", title_id, kind);
   tx.commit();
   return title_detail(db, title_id);
@@ -861,6 +992,21 @@ OwnerResult OwnerCatalog::set_artwork(Database& db, const std::string& title_id,
       .bind(3, now)
       .bind(4, title_id)
       .run();
+  if (mode.value == "none") {
+    // Removed by the owner: the branded placeholder stays, and syncs do not refill it.
+    db.prepare(
+          "INSERT INTO artwork (title_id, episode_id, kind, status, provider, reuse_status, locked, detail, updated_at)"
+          " VALUES (?1, '', ?2, 'placeholder', '', 'owner_supplied', 1, 'Removed by the owner.', ?3)"
+          " ON CONFLICT (title_id, episode_id, kind) DO UPDATE SET status = 'placeholder', provider = '', source_url = '',"
+          " attribution = '', reuse_status = 'owner_supplied', content_hash = '', locked = 1,"
+          " detail = 'Removed by the owner.', updated_at = excluded.updated_at;")
+        .bind(1, title_id)
+        .bind(2, kind)
+        .bind(3, now)
+        .run();
+  } else {
+    record_owner_artwork(db, title_id, kind, "Owner link", stored_url, now);
+  }
   audit(db, actor, now, mode.value == "none" ? "artwork.removed" : "artwork.linked", title_id, detail);
   tx.commit();
   return title_detail(db, title_id);

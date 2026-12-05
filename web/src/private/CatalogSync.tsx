@@ -5,6 +5,8 @@ import { formatInteger, formatTimestamp } from '../lib/format';
 import { SourcesEditor } from './CatalogManager';
 import {
   privateApi,
+  type ArtworkKind,
+  type ArtworkSummary,
   type OwnerSource,
   type Readiness,
   type SyncHealth,
@@ -863,6 +865,64 @@ export default function CatalogSync() {
         <SourceCard health={health} onChanged={changed} onImported={bump} />
         <RunsCard runs={health.recentRuns} />
       </div>
+      {health.artwork && <ArtworkCard summary={health.artwork} />}
     </div>
+  );
+}
+
+// ---- Artwork ------------------------------------------------------------------------------
+
+const ARTWORK_KIND: Record<ArtworkKind, string> = { poster: 'Posters', backdrop: 'Backdrops', episode_still: 'Episode stills' };
+
+function ArtworkCard({ summary }: { summary: ArtworkSummary }) {
+  const kinds: ArtworkKind[] = ['poster', 'backdrop', 'episode_still'];
+  return (
+    <Card title="Artwork" testId="sync-artwork">
+      <p className="muted small">
+        Provider: {summary.provider === 'tmdb' ? 'TMDB (by stable ID; the token stays on the server)' : 'none configured: titles without owner artwork show the branded placeholder'}.
+        Placeholders are counted apart from imported artwork.
+      </p>
+      <div className="table-wrap">
+      <table className="data-table data-table--dense">
+        <thead>
+          <tr>
+            <th scope="col">Placement</th>
+            <th scope="col">From provider</th>
+            <th scope="col">Owner</th>
+            <th scope="col">Placeholder</th>
+            <th scope="col">Review</th>
+            <th scope="col">Failed</th>
+            <th scope="col">Locked</th>
+          </tr>
+        </thead>
+        <tbody>
+          {kinds.map((k) => (
+            <tr key={k} data-testid={`artwork-row-${k}`}>
+              <th scope="row">{ARTWORK_KIND[k]}</th>
+              <td>{formatInteger(summary.byKind[k].provider)}</td>
+              <td>{formatInteger(summary.byKind[k].owner)}</td>
+              <td>{formatInteger(summary.byKind[k].placeholder)}</td>
+              <td>{formatInteger(summary.byKind[k].review)}</td>
+              <td>{formatInteger(summary.byKind[k].failed)}</td>
+              <td>{formatInteger(summary.byKind[k].locked)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      </div>
+      {summary.uncheckedTitles > 0 && <p className="small">{formatInteger(summary.uncheckedTitles)} titles not checked yet.</p>}
+      {summary.attention.length > 0 && (
+        <>
+          <p className="editor-block__title">Needs attention</p>
+          <ul className="artwork-attention" data-testid="artwork-attention">
+            {summary.attention.map((a) => (
+              <li key={`${a.titleId}:${a.episodeId}:${a.kind}`} className="small">
+                <a href={`/owner?tab=catalog&title=${encodeURIComponent(a.titleId)}`}>{a.name}</a> · {a.kind.replace('_', ' ')} · {a.status}: {a.detail}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </Card>
   );
 }

@@ -43,6 +43,7 @@ const env = {
   BIND_ADDRESS: '127.0.0.1',
   LOG_LEVEL: 'warn',
   APP_ENV: 'development',
+  TMDB_READ_ACCESS_TOKEN: '',
 };
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

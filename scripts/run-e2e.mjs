@@ -39,6 +39,8 @@ const env = {
   // The daily catalog check never runs on its own during tests; retries are immediate.
   DISCOVERY_SCHEDULE_ENABLED: 'false',
   DISCOVERY_RETRY_BASE_MS: '0',
+  // No artwork provider in tests: nothing reaches TMDB from a test run.
+  TMDB_READ_ACCESS_TOKEN: '',
 };
 
 function run(command, args, options = {}) {

@@ -3,6 +3,7 @@
 #include <httplib.h>
 
 #include "analytics.hpp"
+#include "artwork.hpp"
 #include "auth.hpp"
 #include "config.hpp"
 #include "discovery.hpp"
@@ -13,12 +14,13 @@ namespace milf {
 
 struct AppContext {
   explicit AppContext(Config c)
-      : config(std::move(c)), access(config), owner(config), discovery(config), started_at(now_ms()) {}
+      : config(std::move(c)), access(config), owner(config), discovery(config), artwork(config), started_at(now_ms()) {}
   Config config;
   AccessService access;
   AnalyticsService analytics;
   OwnerCatalog owner;
   DiscoveryService discovery;
+  ArtworkService artwork;
   std::int64_t started_at;
 };
 

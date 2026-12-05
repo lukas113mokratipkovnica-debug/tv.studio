@@ -370,6 +370,63 @@ ALTER TABLE discovery_runs ADD COLUMN coverage TEXT NOT NULL DEFAULT '';
 UPDATE discovery_items SET status = 'new', review_reason = 'Listed at the first check but not in the catalog.'
  WHERE status = 'baseline' AND matched_title_id IS NULL AND draft_title_id IS NULL;
 )SQL"},
+      {7, "link titles to their listing page and stable ID, and record where each artwork came from", R"SQL(
+-- external_key: the stable ID a title is known by elsewhere (tmdb:movie:<id> or
+-- tmdb:series:<id>); artwork is looked up by this ID only, never by name.
+-- source_page_url: the public page the title was listed on (for example its CineJoy
+-- page). It is a reference for the owner; playback sources stay in media_sources and
+-- remote_sources.
+ALTER TABLE titles ADD COLUMN external_key TEXT NOT NULL DEFAULT '';
+ALTER TABLE titles ADD COLUMN source_page_url TEXT NOT NULL DEFAULT '';
+CREATE INDEX idx_titles_external_key ON titles(external_key) WHERE external_key <> '';
+
+-- One row per artwork placement: a title's poster and backdrop, an episode's still.
+--   status: provider (imported from an authorized provider), owner (uploaded, linked or
+--   imported with the title by the owner), placeholder (none yet: the branded placeholder
+--   is shown), review (the provider's record does not match the title), failed (the last
+--   download or check failed; the previous artwork, if any, stays in place).
+--   reuse_status: licensed (provider terms accepted by the owner), owner_supplied, or
+--   not_authorized (no permitted source).
+--   locked: the owner's choice; never replaced by a sync.
+CREATE TABLE artwork (
+  title_id TEXT NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+  episode_id TEXT NOT NULL DEFAULT '',
+  kind TEXT NOT NULL CHECK (kind IN ('poster', 'backdrop', 'episode_still')),
+  status TEXT NOT NULL CHECK (status IN ('provider', 'owner', 'placeholder', 'review', 'failed')),
+  provider TEXT NOT NULL DEFAULT '',
+  source_url TEXT NOT NULL DEFAULT '',
+  attribution TEXT NOT NULL DEFAULT '',
+  reuse_status TEXT NOT NULL CHECK (reuse_status IN ('licensed', 'owner_supplied', 'not_authorized')),
+  content_hash TEXT NOT NULL DEFAULT '',
+  width INTEGER,
+  height INTEGER,
+  locked INTEGER NOT NULL DEFAULT 0,
+  detail TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (title_id, episode_id, kind)
+);
+CREATE INDEX idx_artwork_status ON artwork(status);
+
+-- Artwork already in the catalog came from the owner (title.json import, upload or link).
+INSERT INTO artwork (title_id, episode_id, kind, status, provider, reuse_status, updated_at)
+  SELECT id, '', 'poster', 'owner', CASE poster_mode WHEN 'remote' THEN 'Owner link' ELSE 'Owner library' END,
+         'owner_supplied', updated_at FROM titles WHERE poster_mode <> 'none';
+INSERT INTO artwork (title_id, episode_id, kind, status, provider, reuse_status, updated_at)
+  SELECT id, '', 'backdrop', 'owner', CASE backdrop_mode WHEN 'remote' THEN 'Owner link' ELSE 'Owner library' END,
+         'owner_supplied', updated_at FROM titles WHERE backdrop_mode <> 'none';
+INSERT INTO artwork (title_id, episode_id, kind, status, provider, reuse_status, updated_at)
+  SELECT e.title_id, e.id, 'episode_still', 'owner', 'Owner library', 'owner_supplied', t.updated_at
+    FROM episodes e JOIN titles t ON t.id = e.title_id WHERE e.has_still = 1;
+
+-- Titles drafted from a catalog check keep the candidate's stable ID and listing page.
+UPDATE titles SET
+  external_key = COALESCE((SELECT d.source_key FROM discovery_items d
+                            WHERE d.kind = titles.kind AND COALESCE(d.draft_title_id, d.matched_title_id) = titles.id
+                              AND d.source_key NOT LIKE 'fb:%' ORDER BY d.id LIMIT 1), ''),
+  source_page_url = COALESCE((SELECT d.source_url FROM discovery_items d
+                               WHERE d.kind = titles.kind AND COALESCE(d.draft_title_id, d.matched_title_id) = titles.id
+                               ORDER BY d.id LIMIT 1), '');
+)SQL"},
   };
   return list;
 }

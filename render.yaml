@@ -44,3 +44,8 @@ services:
       # in Owner Panel > Catalog Sync; nothing is published automatically.
       - key: DISCOVERY_COLLECTOR_COMMAND
         value: node /app/scripts/cinejoy-collect.mjs --format feed
+      # TMDB artwork and metadata. sync: false = Render asks for the value in the dashboard
+      # when the Blueprint is created; it is never stored in this file or in Git. Leave it
+      # empty to keep the branded placeholders.
+      - key: TMDB_READ_ACCESS_TOKEN
+        sync: false

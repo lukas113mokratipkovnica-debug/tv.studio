@@ -1,5 +1,7 @@
 #include "discovery.hpp"
 
+#include "artwork.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <map>
@@ -225,7 +227,25 @@ std::string json_scalar(const json& v) {
 struct CatalogTitle {
   std::string id, kind, name, norm;
   std::optional<int> year;
+  std::string external_key;  // stable ID (tmdb:movie:603), or empty
 };
+
+// Titles matched or drafted from a candidate keep its stable ID and listing page, unless
+// they already have one. Stable IDs, not names, are what artwork is looked up by.
+void link_titles(Database& db) {
+  db.exec(
+      "UPDATE titles SET external_key = (SELECT d.source_key FROM discovery_items d"
+      "   WHERE d.kind = titles.kind AND COALESCE(d.draft_title_id, d.matched_title_id) = titles.id"
+      "     AND d.source_key NOT LIKE 'fb:%' ORDER BY d.id LIMIT 1)"
+      " WHERE external_key = '' AND EXISTS (SELECT 1 FROM discovery_items d"
+      "   WHERE d.kind = titles.kind AND COALESCE(d.draft_title_id, d.matched_title_id) = titles.id"
+      "     AND d.source_key NOT LIKE 'fb:%');"
+      "UPDATE titles SET source_page_url = (SELECT d.source_url FROM discovery_items d"
+      "   WHERE d.kind = titles.kind AND COALESCE(d.draft_title_id, d.matched_title_id) = titles.id"
+      "     AND d.source_url <> '' ORDER BY d.id LIMIT 1)"
+      " WHERE source_page_url = '' AND EXISTS (SELECT 1 FROM discovery_items d"
+      "   WHERE d.kind = titles.kind AND COALESCE(d.draft_title_id, d.matched_title_id) = titles.id AND d.source_url <> '');");
+}
 
 struct KnownItem {
   std::int64_t id = 0;
@@ -249,9 +269,9 @@ std::string describe(const CatalogTitle& t) {
 class Matcher {
  public:
   explicit Matcher(Database& db) : db_(db) {
-    auto q = db.prepare("SELECT id, kind, name, year FROM titles;");
+    auto q = db.prepare("SELECT id, kind, name, year, external_key FROM titles;");
     while (q.step()) {
-      CatalogTitle t{q.text(0), q.text(1), q.text(2), normalize_title(q.text(2)), std::nullopt};
+      CatalogTitle t{q.text(0), q.text(1), q.text(2), normalize_title(q.text(2)), std::nullopt, q.text(4)};
       if (!q.is_null(3)) t.year = static_cast<int>(q.int64(3));
       titles_.push_back(std::move(t));
     }
@@ -296,9 +316,23 @@ class Matcher {
   Classification classify_title(const DiscoveryEntry& e) const {
     const auto norm = normalize_title(e.title);
     Classification c;
-    std::vector<const CatalogTitle*> exact, near;
+    // 1. The stable ID decides when the catalog title has one.
+    for (const auto& t : titles_) {
+      if (!t.external_key.empty() && t.external_key == e.source_key && t.kind == e.kind) {
+        c.status = "in_catalog";
+        c.matched_title_id = t.id;
+        return c;
+      }
+    }
+    // 2. Otherwise title, year and type. A catalog title with a different stable ID is a
+    //    different work (a remake, or another film of the same name).
+    std::vector<const CatalogTitle*> exact, near, other_id;
     for (const auto& t : titles_) {
       if (t.norm != norm) continue;
+      if (!t.external_key.empty() && t.external_key.rfind("fb:", 0) != 0 && namespaced_id(e.source_key)) {
+        if (t.kind == e.kind && e.year && t.year == e.year) other_id.push_back(&t);
+        continue;
+      }
       const bool same_kind = t.kind == e.kind;
       if (same_kind && e.year && t.year == e.year) {
         exact.push_back(&t);
@@ -310,6 +344,12 @@ class Matcher {
     if (exact.size() == 1) {
       c.status = "in_catalog";
       c.matched_title_id = exact.front()->id;
+      return c;
+    }
+    if (exact.empty() && !other_id.empty()) {
+      c.status = "needs_review";
+      c.reason = "Same title and year as " + describe(*other_id.front()) + ", which has a different stable ID (" +
+                 other_id.front()->external_key + ").";
       return c;
     }
     if (exact.size() > 1) {
@@ -358,9 +398,17 @@ class Matcher {
       if (!s->title_ref.empty()) series_id = s->title_ref;
     }
     if (!series_id) {
+      for (const auto& t : titles_) {
+        if (t.kind == "series" && !t.external_key.empty() && t.external_key == e.series_key) series_id = t.id;
+      }
+    }
+    if (!series_id) {
       std::vector<const CatalogTitle*> found;
       for (const auto& t : titles_) {
-        if (t.kind == "series" && t.norm == series_norm) found.push_back(&t);
+        if (t.kind == "series" && t.norm == series_norm &&
+            (t.external_key.empty() || t.external_key == e.series_key || !namespaced_id(e.series_key))) {
+          found.push_back(&t);
+        }
       }
       if (found.size() > 1) {
         c.status = "needs_review";
@@ -1230,6 +1278,7 @@ RunOutcome DiscoveryService::apply(Database& db, std::int64_t run_id, const std:
       .bind(11, unchanged)
       .bind(12, coverage)
       .run();
+  link_titles(db);
   // The checkpoint moves only here, in the same transaction that saved every record.
   db.prepare("UPDATE discovery_state SET last_success_at = ?1, updated_at = ?1 WHERE id = 1;").bind(1, now).run();
   if (channel == "feed") {
@@ -1400,7 +1449,18 @@ RunOutcome DiscoveryService::run_feed(Database& db, const std::string& trigger, 
                                " items, which looks like an outage or a format change. Nothing was changed.",
                            attempts);
     }
-    return apply(db, run_id, "feed", source_id, entries, attempts, coverage);
+    auto out = apply(db, run_id, "feed", source_id, entries, attempts, coverage);
+    // Same daily job: refresh artwork for catalog titles (new drafts, new episodes, failed
+    // or placeholder placements). Owner and locked artwork are left alone.
+    if (out.http_status < 400 && out.run.value("status", std::string()) == "succeeded" &&
+        !config_.tmdb_read_access_token.empty()) {
+      ArtworkOptions options;
+      options.limit = 500;
+      auto report = ArtworkService(config_).refresh(db, options).to_json();
+      report.erase("notes");
+      out.run["artwork"] = report;
+    }
+    return out;
   } catch (const std::exception& error) {
     return finish_failed(db, run_id, "internal_error", std::string("The run stopped: ") + error.what(), attempts);
   }
@@ -1434,6 +1494,12 @@ RunOutcome DiscoveryService::import_csv(Database& db, const std::string& body, c
 // ---- Panel data -------------------------------------------------------------------
 
 json DiscoveryService::health(Database& db, bool owner, std::int64_t now) {
+  auto out = health_core(db, owner, now);
+  if (owner) out["artwork"] = ArtworkService(config_).summary(db);
+  return out;
+}
+
+json DiscoveryService::health_core(Database& db, bool owner, std::int64_t now) {
   auto st = db.prepare(
       "SELECT feed_url, feed_label, schedule_paused, baseline_at, last_success_at, lock_run_id, lock_expires_at"
       " FROM discovery_state WHERE id = 1;");
@@ -1776,6 +1842,16 @@ OwnerResult DiscoveryService::match_item(Database& db, std::int64_t id, const js
       .bind(4, episode_id)
       .bind(5, now)
       .run();
+  // The owner's match is authoritative: the title takes the candidate's stable ID and page.
+  if (kind != "episode") {
+    db.prepare(
+          "UPDATE titles SET external_key = CASE WHEN d.source_key LIKE 'fb:%' THEN titles.external_key ELSE d.source_key END,"
+          " source_page_url = CASE WHEN d.source_url = '' THEN titles.source_page_url ELSE d.source_url END"
+          " FROM (SELECT source_key, source_url FROM discovery_items WHERE id = ?1) AS d WHERE titles.id = ?2;")
+        .bind(1, id)
+        .bind(2, title_id)
+        .run();
+  }
   audit_actor(db, actor, now, "discovery.matched", "candidate-" + std::to_string(id),
               title_id + (episode_id ? "/" + *episode_id : ""));
   tx.commit();
@@ -1888,9 +1964,18 @@ OwnerResult DiscoveryService::create_draft(Database& db, OwnerCatalog& owner, st
         .bind(3, now)
         .run();
   }
+  link_titles(db);
   audit_actor(db, actor, now, "discovery.drafted", "candidate-" + std::to_string(id),
               draft_title + (draft_episode.empty() ? "" : "/" + draft_episode));
   tx.commit();
+  // A new draft gets its artwork (or its placeholder and review entry) at once.
+  try {
+    ArtworkOptions options;
+    options.title_id = draft_title;
+    ArtworkService(config_).refresh(db, options);
+  } catch (const std::exception& error) {
+    log::warn(std::string("Artwork lookup for a new draft failed: ") + error.what());
+  }
   return item_detail(db, id);
 }
 

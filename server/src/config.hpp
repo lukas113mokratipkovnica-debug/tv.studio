@@ -50,6 +50,14 @@ struct Config {
   // Longest a collector attempt may run before it is stopped (seconds).
   int discovery_collector_timeout_seconds = 600;
 
+  // Artwork provider: TMDB, looked up by a title's stable ID (tmdb:movie:<id>,
+  // tmdb:series:<id>). TMDB_READ_ACCESS_TOKEN is the owner's TMDB API Read Access Token,
+  // sent only by the server as a Bearer credential; never stored, logged or sent to the
+  // browser. Empty: no provider, and titles without artwork keep the branded placeholder.
+  std::string tmdb_read_access_token;
+  std::string tmdb_api_base = "https://api.themoviedb.org/3";
+  std::string tmdb_image_base = "https://image.tmdb.org/t/p/original";
+
   bool is_production() const { return app_env == "production"; }
   // Origins allowed to send state-changing admin requests.
   std::vector<std::string> allowed_origins() const;

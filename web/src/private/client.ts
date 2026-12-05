@@ -142,6 +142,45 @@ export interface OwnerEpisode extends Episode {
   readiness?: Readiness;
 }
 
+export type ArtworkKind = 'poster' | 'backdrop' | 'episode_still';
+
+export interface ArtworkRecord {
+  episodeId: string;
+  kind: ArtworkKind;
+  status: 'provider' | 'owner' | 'placeholder' | 'review' | 'failed';
+  provider: string;
+  sourceUrl: string;
+  attribution: string;
+  reuseStatus: 'licensed' | 'owner_supplied' | 'not_authorized';
+  contentHash: string;
+  width: number | null;
+  height: number | null;
+  locked: boolean;
+  detail: string;
+  updatedAt: number;
+}
+
+export interface ArtworkRefreshReport {
+  titles: number;
+  imported: number;
+  unchanged: number;
+  ownerKept: number;
+  locked: number;
+  placeholders: number;
+  review: number;
+  failed: number;
+  error: string | null;
+  notes: { titleId: string; name: string; status: string; detail: string }[];
+  title: OwnerTitle;
+}
+
+export interface ArtworkSummary {
+  provider: 'tmdb' | 'none';
+  byKind: Record<ArtworkKind, Record<'provider' | 'owner' | 'placeholder' | 'review' | 'failed' | 'locked', number>>;
+  uncheckedTitles: number;
+  attention: { titleId: string; name: string; episodeId: string; kind: ArtworkKind; status: string; detail: string; updatedAt: number }[];
+}
+
 export interface OwnerTitle {
   id: string;
   kind: 'movie' | 'series';
@@ -156,6 +195,11 @@ export interface OwnerTitle {
   poster: Artwork | null;
   backdrop: Artwork | null;
   artwork: { posterMode: string; posterUrl: string; backdropMode: string; backdropUrl: string };
+  /** Stable ID used for artwork and metadata, e.g. tmdb:series:1396 ('' when unmatched). */
+  externalKey?: string;
+  /** Public page the title was listed on (a reference, never a playback source). */
+  sourcePageUrl?: string;
+  artworkRecords?: ArtworkRecord[];
   sources?: OwnerSource[];
   captions?: OwnerCaption[];
   seasons?: { season: number; episodes: OwnerEpisode[] }[];
@@ -261,6 +305,8 @@ export interface SyncHealth {
     failedSinceLastSuccess: number;
   };
   recentRuns: SyncRun[];
+  /** Owner only. */
+  artwork?: ArtworkSummary;
 }
 
 export type SyncItemStatus =
@@ -423,6 +469,17 @@ export const privateApi = {
     }),
   setArtwork: (titleId: string, kind: 'poster' | 'backdrop', mode: 'remote' | 'none', url?: string) =>
     call<OwnerTitle>(`/api/owner/titles/${id(titleId)}/artwork/${kind}`, json('PUT', { mode, url })),
+
+  setLinks: (titleId: string, body: { externalKey?: string; sourcePageUrl?: string }) =>
+    call<OwnerTitle>(`/api/owner/titles/${id(titleId)}/links`, json('PUT', body)),
+  setArtworkLock: (titleId: string, kind: ArtworkKind, locked: boolean, episodeId = '') =>
+    call<OwnerTitle>(`/api/owner/titles/${id(titleId)}/artwork-lock`, json('PUT', { kind, locked, episodeId })),
+  refreshArtwork: (titleId: string, force = false) =>
+    call<ArtworkRefreshReport>(`/api/owner/titles/${id(titleId)}/artwork-refresh`, json('POST', { force })),
+  artworkSuggestions: (titleId: string) =>
+    call<{ provider: string; suggestions: { externalKey: string; name: string; year: number | null; sameName: boolean; sameYear: boolean }[] }>(
+      `/api/owner/titles/${id(titleId)}/artwork-suggestions`,
+    ),
 
   syncHealth: () => call<SyncHealth>('/api/ops/sync'),
   syncItems: (status: string, q = '') => call<{ items: SyncItem[]; total: number }>(`/api/ops/sync/items${query({ status, q })}`),

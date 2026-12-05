@@ -4,7 +4,7 @@ import { useSearchParams } from 'react-router';
 import { Artwork } from '../components/Artwork';
 import { Icon } from '../components/Icon';
 import { formatInteger, formatTimestamp } from '../lib/format';
-import { privateApi, type DeletePreview, type OwnerCaption, type OwnerEpisode, type OwnerSource, type OwnerTitle } from './client';
+import { privateApi, type ArtworkKind, type ArtworkRecord, type DeletePreview, type OwnerCaption, type OwnerEpisode, type OwnerSource, type OwnerTitle } from './client';
 import { Card, ConfirmDialog, Empty, InlineError, usePoll } from './ui';
 
 const RATINGS = ['G', 'PG', 'PG-13', 'R', 'NC-17', 'NR', 'TV-Y', 'TV-Y7', 'TV-G', 'TV-PG', 'TV-14', 'TV-MA'];
@@ -377,6 +377,186 @@ function ArtworkEditor({ title, onChanged }: { title: OwnerTitle; onChanged: () 
   );
 }
 
+// ---- Source page, match and artwork provenance ------------------------------------------
+
+const ARTWORK_STATUS: Record<ArtworkRecord['status'], string> = {
+  provider: 'Imported from provider',
+  owner: 'Owner artwork',
+  placeholder: 'Placeholder',
+  review: 'Needs review',
+  failed: 'Download failed',
+};
+
+const REUSE: Record<ArtworkRecord['reuseStatus'], string> = {
+  licensed: 'Licensed (provider terms)',
+  owner_supplied: 'Owner supplied',
+  not_authorized: 'No authorized source',
+};
+
+const KIND_LABEL: Record<ArtworkKind, string> = { poster: 'Poster', backdrop: 'Backdrop', episode_still: 'Episode still' };
+
+function SourceArtworkCard({ title, onChanged }: { title: OwnerTitle; onChanged: () => Promise<void> }) {
+  const action = useAction();
+  const [key, setKey] = useState(title.externalKey ?? '');
+  const [page, setPage] = useState(title.sourcePageUrl ?? '');
+  const [suggestions, setSuggestions] = useState<{ externalKey: string; name: string; year: number | null }[] | null>(null);
+  const records = title.artworkRecords ?? [];
+  const titleLevel = records.filter((r) => r.episodeId === '');
+  const stills = records.filter((r) => r.episodeId !== '');
+  const row = (kind: ArtworkKind) => titleLevel.find((r) => r.kind === kind);
+
+  const lock = (record: { kind: ArtworkKind; episodeId: string }, locked: boolean) =>
+    action.run(async () => {
+      await privateApi.setArtworkLock(title.id, record.kind, locked, record.episodeId);
+      await onChanged();
+    }, locked ? 'Locked: syncs keep this artwork.' : 'Unlocked: the next sync may update it.');
+
+  return (
+    <Card title="Source and artwork" testId="source-artwork">
+      <dl className="facts facts--grid">
+        <div className="facts__wide">
+          <dt>Source page</dt>
+          <dd data-testid="source-page-url">
+            {title.sourcePageUrl ? (
+              <a href={title.sourcePageUrl} target="_blank" rel="noopener noreferrer nofollow">
+                {title.sourcePageUrl}
+              </a>
+            ) : (
+              <span className="muted">None recorded</span>
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt>Stable ID</dt>
+          <dd data-testid="external-key">{title.externalKey || <span className="muted">Not matched</span>}</dd>
+        </div>
+        <div>
+          <dt>Playback</dt>
+          <dd className="muted small">Separate: see Sources. The source page is never played.</dd>
+        </div>
+      </dl>
+
+      <div className="artwork-provenance" data-testid="artwork-provenance">
+        {(['poster', 'backdrop'] as const).map((kind) => {
+          const r = row(kind);
+          const image = kind === 'poster' ? title.poster : title.backdrop;
+          return (
+            <div className={`provenance provenance--${kind}`} key={kind} data-testid={`provenance-${kind}`}>
+              <div className="provenance__preview">
+                <Artwork image={image} alt={`${KIND_LABEL[kind]} preview`} sizes="160px" shape={kind === 'poster' ? 'poster' : 'landscape'} fallbackLabel="Placeholder" />
+              </div>
+              <div className="provenance__text">
+                <p className="editor-block__title">
+                  {KIND_LABEL[kind]}{' '}
+                  <span className={`badge badge--${r?.status === 'provider' || r?.status === 'owner' ? 'resolved' : r ? 'open' : 'acknowledged'}`} data-testid={`artwork-status-${kind}`}>
+                    {r ? ARTWORK_STATUS[r.status] : 'Not checked'}
+                  </span>
+                  {r?.locked && (
+                    <span className="badge badge--acknowledged" data-testid={`artwork-locked-${kind}`}>
+                      Locked
+                    </span>
+                  )}
+                </p>
+                {r && (
+                  <p className="muted small">
+                    {r.provider || 'No provider'} · {REUSE[r.reuseStatus]}
+                    {r.width && r.height ? ` · ${r.width}×${r.height}` : ''}
+                    {r.contentHash ? ` · #${r.contentHash}` : ''}
+                  </p>
+                )}
+                {r?.detail && <p className="small">{r.detail}</p>}
+                {r?.attribution && <p className="muted small">{r.attribution}</p>}
+                <button
+                  type="button"
+                  className="button button--ghost button--small"
+                  disabled={action.busy}
+                  data-testid={`artwork-lock-${kind}`}
+                  onClick={() => lock({ kind, episodeId: '' }, !r?.locked)}
+                >
+                  {r?.locked ? 'Unlock' : 'Lock this choice'}
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      {stills.length > 0 && (
+        <p className="muted small" data-testid="still-summary">
+          Episode stills: {stills.filter((s) => s.status === 'provider').length} from provider,{' '}
+          {stills.filter((s) => s.status === 'owner').length} owner, {stills.filter((s) => !['provider', 'owner'].includes(s.status)).length} placeholder or to review.
+        </p>
+      )}
+
+      <form
+        className="inline-form"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          await action.run(async () => {
+            await privateApi.setLinks(title.id, { externalKey: key.trim(), sourcePageUrl: page.trim() });
+            await onChanged();
+          }, 'Match saved. Refresh artwork to apply it.');
+        }}
+      >
+        <Field label="Correct the match (stable ID)" hint={`tmdb:${title.kind === 'movie' ? 'movie' : 'series'}:<id> from themoviedb.org`}>
+          {(id) => <input id={id} className="input" value={key} onChange={(e) => setKey(e.target.value)} maxLength={40} data-testid="external-key-input" />}
+        </Field>
+        <Field label="Source page (https)">
+          {(id) => <input id={id} className="input" type="url" value={page} onChange={(e) => setPage(e.target.value)} maxLength={2048} />}
+        </Field>
+        <button type="submit" className="button" disabled={action.busy}>
+          Save match
+        </button>
+      </form>
+      <div className="button-row">
+        <button
+          type="button"
+          className="button"
+          disabled={action.busy}
+          data-testid="artwork-refresh"
+          onClick={() =>
+            action.run(async () => {
+              const report = await privateApi.refreshArtwork(title.id);
+              await onChanged();
+              if (report.notes.length) throw new Error(report.notes.map((n) => n.detail).join(' '));
+            }, 'Artwork refreshed. Owner and locked artwork were kept.')
+          }
+        >
+          Refresh artwork
+        </button>
+        {!title.externalKey && (
+          <button
+            type="button"
+            className="button button--ghost"
+            disabled={action.busy}
+            onClick={() =>
+              action.run(async () => {
+                setSuggestions((await privateApi.artworkSuggestions(title.id)).suggestions);
+              })
+            }
+          >
+            Find possible matches
+          </button>
+        )}
+      </div>
+      {suggestions && (
+        <ul className="suggestions" data-testid="match-suggestions">
+          {suggestions.length === 0 && <li className="muted small">No TMDB records with this name. Keep the owner artwork, or enter an ID.</li>}
+          {suggestions.map((s) => (
+            <li key={s.externalKey}>
+              <button type="button" className="button button--ghost button--small" onClick={() => setKey(s.externalKey)}>
+                Use
+              </button>{' '}
+              {s.name} {s.year ? `(${s.year})` : ''} <span className="muted small">{s.externalKey}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+      <InlineError error={action.error} />
+      <Notice text={action.notice} />
+    </Card>
+  );
+}
+
 // ---- Details ---------------------------------------------------------------------------
 
 function DetailsEditor({ title, onChanged }: { title: OwnerTitle; onChanged: () => Promise<void> }) {
@@ -624,6 +804,7 @@ function TitleEditor({ titleId, allowedOrigins, onBack, onListChanged }: { title
       <Notice text={publish.notice} />
       <DetailsEditor key={`d:${title.id}`} title={title} onChanged={changed} />
       <ArtworkEditor key={`a:${title.id}:${title.poster?.src}:${title.backdrop?.src}`} title={title} onChanged={changed} />
+      <SourceArtworkCard key={`s:${title.id}:${title.externalKey}:${title.sourcePageUrl}`} title={title} onChanged={changed} />
       {title.kind === 'movie' ? (
         <Card title="Playback">
           <SourcesEditor titleId={title.id} sources={title.sources ?? []} allowedOrigins={allowedOrigins} onChanged={changed} />

@@ -17,6 +17,7 @@
 #include "auth.hpp"
 #include "config.hpp"
 #include "database.hpp"
+#include "artwork.hpp"
 #include "discovery.hpp"
 #include "http_server.hpp"
 #include "importer.hpp"
@@ -57,6 +58,15 @@ Commands:
   sync-import <file.csv>        Import candidates from a CSV file for review.
   sync-feed <https-url>|--clear Set or remove the partner feed URL.
   sync-pause | sync-resume      Pause or resume the daily schedule.
+  sync-draft <candidate>        Create a private catalog draft from a candidate.
+  artwork-check                 Check the TMDB token with one request (the token
+                                is read from TMDB_READ_ACCESS_TOKEN, never printed).
+  artwork-refresh [--title <id>] [--force] [--limit N]
+                                Import posters, backdrops and episode stills from
+                                TMDB for titles with a stable ID. Owner and locked
+                                artwork is kept (--force also replaces unlocked
+                                owner artwork).
+  artwork-status                Artwork counts and items needing attention.
   config                        Show the resolved settings.
   help                          Show this help.
 
@@ -196,6 +206,36 @@ void print_run(const nlohmann::json& run) {
   }
 }
 
+int artwork_command(const milf::Config& config, const std::string& command, const std::vector<std::string>& args) {
+  milf::ArtworkService service(config);
+  if (command == "artwork-check") {
+    const auto r = service.check_provider();
+    if (!r["configured"].get<bool>()) {
+      std::cout << "TMDB: not configured (TMDB_READ_ACCESS_TOKEN is empty).\n";
+      return 1;
+    }
+    std::cout << "TMDB: " << (r["authenticated"].get<bool>() ? "authenticated" : "NOT authenticated") << " (HTTP "
+              << r["status"] << (r["error"].is_string() ? ", " + r["error"].get<std::string>() : "") << ")\n";
+    return r["authenticated"].get<bool>() ? 0 : 1;
+  }
+  auto db = open_database(config);
+  if (command == "artwork-refresh") {
+    milf::ArtworkOptions options;
+    if (const auto t = option_value(args, "--title"); !t.empty()) options.title_id = t;
+    if (const auto l = option_value(args, "--limit"); !l.empty()) options.limit = std::stoi(l);
+    options.force = std::find(args.begin(), args.end(), "--force") != args.end();
+    const auto report = service.refresh(*db, options);
+    std::cout << report.to_json().dump(2) << '\n';
+    return report.error.empty() ? 0 : 1;
+  }
+  if (command == "artwork-status") {
+    std::cout << service.summary(*db).dump(2) << '\n';
+    return 0;
+  }
+  std::cerr << "Error: unknown command " << command << ". Run help for the list.\n";
+  return 2;
+}
+
 int sync_command(const milf::Config& config, const std::string& command, const std::vector<std::string>& args) {
   auto db = open_database(config);
   milf::DiscoveryService service(config);
@@ -246,6 +286,24 @@ int sync_command(const milf::Config& config, const std::string& command, const s
     milf::record_audit(*db, now, "console", actor, "discovery.source_changed", "catalog-sync",
                        url.empty() ? "Feed removed" : "Feed set to " + milf::redact_url(url));
     std::cout << (url.empty() ? "Feed removed." : "Feed set to " + milf::redact_url(url) + ".") << '\n';
+    return 0;
+  }
+  if (command == "sync-draft") {
+    // Creates a private catalog draft from a candidate (same as the Owner Panel button).
+    if (args.size() < 2) {
+      std::cerr << "Error: sync-draft needs a candidate number (see sync-status or the Owner Panel).\n";
+      return 2;
+    }
+    milf::OwnerCatalog owner(config);
+    milf::AccessIdentity identity;
+    identity.role = milf::Role::owner;
+    identity.audit_id = "CONSOLE";
+    const auto r = service.create_draft(*db, owner, std::stoll(args[1]), nlohmann::json::object(), identity);
+    if (r.status >= 400) {
+      std::cerr << "Error: " << r.message << '\n';
+      return 1;
+    }
+    std::cout << "Draft created (private until published): " << r.body.value("draftTitleId", std::string()) << '\n';
     return 0;
   }
   if (command == "sync-pause" || command == "sync-resume") {
@@ -370,6 +428,7 @@ int main(int argc, char** argv) {
       return 0;
     }
     if (command.rfind("sync-", 0) == 0) return sync_command(config, command, args);
+    if (command.rfind("artwork-", 0) == 0) return artwork_command(config, command, args);
     if (command == "config") {
       std::cout << "Repository root: " << config.repo_root.string() << '\n'
                 << "APP_ENV:         " << config.app_env << '\n'
@@ -385,7 +444,8 @@ int main(int argc, char** argv) {
                 << (config.discovery_hour < 10 ? "0" : "") << config.discovery_hour << ':'
                 << (config.discovery_minute < 10 ? "0" : "") << config.discovery_minute << ' ' << config.discovery_timezone
                 << (config.discovery_schedule_enabled ? "" : ")") << '\n'
-                << "Feed token:      " << (config.discovery_feed_token.empty() ? "not set" : "set (hidden)") << '\n';
+                << "Feed token:      " << (config.discovery_feed_token.empty() ? "not set" : "set (hidden)") << '\n'
+                << "TMDB token:      " << (config.tmdb_read_access_token.empty() ? "not set" : "set (hidden)") << '\n';
       return 0;
     }
     std::cerr << "Unknown command \"" << command << "\".\n\n";
