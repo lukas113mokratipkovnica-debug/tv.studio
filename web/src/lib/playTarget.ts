@@ -28,6 +28,10 @@ function resumeDetail(position: number, duration: number): string {
 export function summaryTarget(title: TitleSummary): PlayTarget {
   if (title.kind === 'series') {
     const latest = latestEpisode(title.id);
+    if (latest?.episodeId && latest.upNext) {
+      // Queued when the previous episode finished: one action starts it.
+      return { label: 'Play Next Episode', detail: latest.episodeLabel, path: watchPath(title.id, latest.episodeId), kind: 'next' };
+    }
     if (latest?.episodeId && latest.position >= 5 && !isFinished(latest)) {
       return {
         label: 'Resume',
@@ -37,9 +41,12 @@ export function summaryTarget(title: TitleSummary): PlayTarget {
         position: latest.position,
       };
     }
+    if (latest?.episodeId && isFinished(latest)) {
+      // Finished, and no next episode can be played yet.
+      return { label: 'Watch Again', detail: 'Season 1, Episode 1', path: watchPath(title.id), kind: 'watch' };
+    }
     if (latest?.episodeId) {
-      // Finished or queued: the title page knows the next episode.
-      return { label: 'Play Next Episode', path: `/title/${encodeURIComponent(title.id)}`, kind: 'next' };
+      return { label: 'Play', detail: latest.episodeLabel, path: watchPath(title.id, latest.episodeId), kind: 'watch' };
     }
     return { label: 'Start Series', detail: 'Season 1, Episode 1', path: watchPath(title.id), kind: 'watch' };
   }
@@ -85,6 +92,7 @@ export function detailTarget(title: TitleDetail): PlayTarget {
     };
   }
   const index = episodes.indexOf(latestEp);
+  if (latest.upNext && latestEp.available) return forEpisode(latestEp, 'Play Next Episode', 'next');
   if (isFinished(latest)) {
     const following = episodes.slice(index + 1).find((e) => e.available);
     return following

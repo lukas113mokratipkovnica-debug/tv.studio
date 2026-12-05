@@ -6,7 +6,7 @@ import { episodeCode, watchPath, type MediaSource, type PlaybackInfo } from '../
 import { Icon } from '../components/Icon';
 import { formatClock } from '../lib/format';
 import { afterIntro } from '../lib/intro';
-import { resumePosition, saveProgress } from '../lib/progress';
+import { isFinished, queueNextEpisode, resumePosition, saveProgress } from '../lib/progress';
 import { HEARTBEAT_INTERVAL_MS, PlaybackReporter } from './analytics';
 
 export type EngineOverride = 'native' | 'hls.js' | 'mp4' | null;
@@ -15,7 +15,12 @@ type Status = 'loading' | 'playing' | 'paused' | 'needs-gesture' | 'ended' | 'er
 
 const UP_NEXT_SECONDS = 10;
 const SHOW_NEXT_BEFORE_END_SECONDS = 20;
-const SAVE_EVERY_MS = 5_000;
+/** Progress is written at most this often while playing, and at once on pause, seek and exit. */
+const SAVE_EVERY_MS = 2_000;
+/** After a dropped connection, playback retries by itself after these delays (seconds). */
+const RECONNECT_DELAYS = [2, 4, 8, 15, 30];
+/** Errors worth retrying by themselves: the network, not the file. */
+const RECONNECTABLE = new Set(['stalled', 'media_network', 'media_source', 'media_aborted', 'hls_networkError']);
 /** Playback that should be moving but has not advanced for this long is reported as stalled. */
 export const DEFAULT_STALL_MS = 20_000;
 const CAPTION_PREF_KEY = 'milf-studios:captions';
@@ -83,6 +88,13 @@ export function Player({
   const heartbeatRef = useRef<number | undefined>(undefined);
   const lastSaveRef = useRef(0);
   const positionRef = useRef(0);
+  /** When playback last moved forward or the viewer sought: the time progress is stamped with. */
+  const watchedAtRef = useRef(0);
+  const lastTimeRef = useRef(0);
+  const queuedNextRef = useRef(false);
+  /** Played at least once on this page (survives Try Again). */
+  const hasPlayedRef = useRef(false);
+  const reconnectsRef = useRef(0);
   const failedSourcesRef = useRef(new Set<number>());
 
   // Sources in play order. ?engine=mp4 (testing) puts MP4 first.
@@ -116,6 +128,7 @@ export function Player({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [menu, setMenu] = useState<'captions' | 'source' | null>(null);
+  const [reconnectIn, setReconnectIn] = useState<number | 'offline' | null>(null);
 
   const titleId = info.titleId;
   const episodeId = info.episode?.id;
@@ -131,7 +144,8 @@ export function Player({
       if (!force && now - lastSaveRef.current < SAVE_EVERY_MS) return;
       lastSaveRef.current = now;
       const d = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : info.durationSeconds;
-      saveProgress({
+      const watchedAt = watchedAtRef.current || now;
+      const entry = {
         titleId,
         episodeId,
         kind: info.kind,
@@ -140,9 +154,29 @@ export function Player({
         backdrop: info.backdrop,
         position: video.currentTime,
         duration: d,
-      });
+      };
+      // Stamped with when it was watched, so a late save (a paused tab closing) cannot
+      // overwrite newer progress or rank above what was watched since.
+      saveProgress(entry, watchedAt);
+      // Into the end credits: the next episode moves to the front of Continue Watching,
+      // but only when it can be played.
+      if (next?.available !== false && next && !queuedNextRef.current && isFinished(entry)) {
+        queuedNextRef.current = true;
+        queueNextEpisode(
+          {
+            titleId,
+            episodeId: next.id,
+            kind: info.kind,
+            titleName: info.titleName,
+            episodeLabel: `${episodeCode(next)} ${next.name}`,
+            backdrop: info.backdrop,
+            duration: Math.max(1, info.durationSeconds),
+          },
+          watchedAt,
+        );
+      }
     },
-    [info, titleId, episodeId],
+    [info, titleId, episodeId, next],
   );
 
   const stopHeartbeat = () => {
@@ -180,7 +214,9 @@ export function Player({
     if (!video) return;
     let cancelled = false;
     let cancelIntroWait = () => {};
-    const reporter = new PlaybackReporter(titleId, episodeId);
+    // One playback per film or episode on this page: a retry or reconnect reuses its ID,
+    // so the server counts one start and credits watch time from one clock.
+    const reporter = reporterRef.current?.covers(titleId, episodeId) ? reporterRef.current : new PlaybackReporter(titleId, episodeId);
     reporterRef.current = reporter;
     startedRef.current = false;
     setStatus('loading');
@@ -274,6 +310,9 @@ export function Player({
     const onPlaying = () => {
       setBuffering(false);
       setStatus('playing');
+      hasPlayedRef.current = true;
+      reconnectsRef.current = 0;
+      watchedAtRef.current = Date.now();
       const reporter = reporterRef.current;
       if (!reporter) return;
       if (!startedRef.current) {
@@ -299,26 +338,26 @@ export function Player({
       stopHeartbeat();
       setStatus('ended');
       if (startedRef.current) reporterRef.current?.send('end');
-      persist(true);
-      if (next) {
-        // Put the next episode at the front of Continue Watching.
-        saveProgress({
-          titleId,
-          episodeId: next.id,
-          kind: info.kind,
-          titleName: info.titleName,
-          episodeLabel: `${episodeCode(next)} ${next.name}`,
-          backdrop: info.backdrop,
-          position: 0,
-          duration: Math.max(1, info.durationSeconds),
-        });
-        setCountdown(UP_NEXT_SECONDS);
-      }
+      watchedAtRef.current = Date.now();
+      persist(true); // Also queues the next episode in Continue Watching.
+      if (next && next.available !== false) setCountdown(UP_NEXT_SECONDS);
     };
     const onTimeUpdate = () => {
       if (video.currentTime > 0) positionRef.current = video.currentTime;
+      // Only real viewing moves the "watched at" stamp.
+      if (!video.paused && !video.seeking && video.currentTime !== lastTimeRef.current) watchedAtRef.current = Date.now();
+      lastTimeRef.current = video.currentTime;
       setTime(video.currentTime);
       persist(false);
+    };
+    const onSeeked = () => {
+      // A completed seek is a deliberate choice, including Start Over at 0:00.
+      if (!startedRef.current) return;
+      watchedAtRef.current = Date.now();
+      persist(true);
+    };
+    const onHidden = () => {
+      if (document.visibilityState === 'hidden') persist(true);
     };
     const onDuration = () => {
       if (Number.isFinite(video.duration) && video.duration > 0) setDuration(video.duration);
@@ -348,6 +387,8 @@ export function Player({
     video.addEventListener('pause', onPause);
     video.addEventListener('ended', onEnded);
     video.addEventListener('timeupdate', onTimeUpdate);
+    video.addEventListener('seeked', onSeeked);
+    document.addEventListener('visibilitychange', onHidden);
     video.addEventListener('durationchange', onDuration);
     video.addEventListener('loadedmetadata', onDuration);
     video.addEventListener('progress', onProgress);
@@ -362,6 +403,8 @@ export function Player({
       video.removeEventListener('pause', onPause);
       video.removeEventListener('ended', onEnded);
       video.removeEventListener('timeupdate', onTimeUpdate);
+      video.removeEventListener('seeked', onSeeked);
+      document.removeEventListener('visibilitychange', onHidden);
       video.removeEventListener('durationchange', onDuration);
       video.removeEventListener('loadedmetadata', onDuration);
       video.removeEventListener('progress', onProgress);
@@ -398,6 +441,38 @@ export function Player({
     }, tick);
     return () => window.clearInterval(timer);
   }, [status, stallMs, fail, sourceIndex, attempt]);
+
+  // Reconnect by itself after a network failure during playback: at once when the browser
+  // reports it is back online, otherwise after a few growing delays. Try Again stays
+  // available throughout; a source that keeps failing ends at the error message.
+  useEffect(() => {
+    if (status !== 'error' || !error || !hasPlayedRef.current || !RECONNECTABLE.has(error.code)) {
+      setReconnectIn(null);
+      return;
+    }
+    const retry = () => {
+      failedSourcesRef.current.clear();
+      setAttempt((n) => n + 1);
+    };
+    const onOnline = () => retry();
+    window.addEventListener('online', onOnline);
+    if (!navigator.onLine) {
+      setReconnectIn('offline');
+      return () => window.removeEventListener('online', onOnline);
+    }
+    const delay = RECONNECT_DELAYS[reconnectsRef.current];
+    if (delay === undefined) {
+      setReconnectIn(null);
+      return () => window.removeEventListener('online', onOnline);
+    }
+    reconnectsRef.current += 1;
+    setReconnectIn(delay);
+    const timer = window.setTimeout(retry, delay * 1000);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [status, error]);
 
   const playNext = useCallback(() => {
     if (next) navigate(watchPath(titleId, next.id), { replace: true });
@@ -566,7 +641,7 @@ export function Player({
 
   const label = episodeLabel(info);
   const backPath = `/title/${encodeURIComponent(titleId)}`;
-  const nearEnd = !!next && duration > 0 && duration - time <= SHOW_NEXT_BEFORE_END_SECONDS;
+  const nearEnd = !!next && next.available !== false && duration > 0 && duration - time <= SHOW_NEXT_BEFORE_END_SECONDS;
   const playing = status === 'playing';
   const showControls = controlsVisible || status !== 'playing';
   const progressPct = duration > 0 ? (time / duration) * 100 : 0;
@@ -829,6 +904,21 @@ export function Player({
         </div>
       </div>
 
+      {status === 'ended' && next && next.available === false && (
+        <div className="player__overlay" role="status" data-testid="up-next-unavailable">
+          <p className="eyebrow">Up next</p>
+          <p className="player__overlay-title">
+            {episodeCode(next)} {next.name}
+          </p>
+          <p>This episode is not available to watch yet.</p>
+          <div className="actions">
+            <Link to={backPath} className="button button--primary">
+              Back to Episodes
+            </Link>
+          </div>
+        </div>
+      )}
+
       {status === 'ended' && next && countdown !== null && (
         <div className="player__overlay" role="dialog" aria-label="Up next" data-testid="up-next">
           <p className="eyebrow">Up next</p>
@@ -850,8 +940,14 @@ export function Player({
       {status === 'error' && error && (
         <div className="player__overlay" role="alert" data-testid="player-error" data-code={error.code}>
           <Icon name="alert" size={30} className="player__overlay-icon" />
-          <p className="player__overlay-title">This video can’t play right now</p>
-          <p>{error.message}</p>
+          <p className="player__overlay-title">{reconnectIn === null ? 'This video can’t play right now' : 'Connection lost'}</p>
+          <p>
+            {reconnectIn === 'offline'
+              ? 'You are offline. Playback continues from the same moment when the connection returns.'
+              : reconnectIn !== null
+                ? `Trying again in ${reconnectIn} s from the same moment. You can also try now.`
+                : error.message}
+          </p>
           <p className="status__code">Code: {error.code}</p>
           <div className="actions">
             <button

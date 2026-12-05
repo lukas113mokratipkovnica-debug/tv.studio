@@ -2129,8 +2129,14 @@ void DiscoveryScheduler::run_schedule() {
     // Catch up when the server was down at the most recent slot.
     {
       const auto previous = previous_daily_run(now_ms(), hour, minute, tz);
-      auto q = db.prepare("SELECT MAX(started_at) FROM discovery_runs WHERE trigger IN ('schedule', 'manual', 'console');");
-      const bool missed = q.step() && (q.is_null(0) || q.int64(0) < previous);
+      bool missed = false;
+      {
+        // Scoped: a stepped statement keeps its read snapshot open. Held across the wait
+        // and the run below, it made every write of the run fail with "database is locked"
+        // once viewers had written anything, and it blocked WAL checkpoints meanwhile.
+        auto q = db.prepare("SELECT MAX(started_at) FROM discovery_runs WHERE trigger IN ('schedule', 'manual', 'console');");
+        missed = q.step() && (q.is_null(0) || q.int64(0) < previous);
+      }
       const bool recent = now_ms() - previous < 20LL * 3600 * 1000;
       if (missed && recent) {
         std::unique_lock<std::mutex> lock(mutex_);

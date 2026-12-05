@@ -1001,6 +1001,10 @@ Commands: `milf-studios-api artwork-refresh [--title <id>] [--force]` and
 | `npm run build` | Build the API and the production website (`dist/`) |
 | `npm test` | C++ unit tests, then Playwright functional tests on an isolated database |
 | `npm run load-test` | Load test (see `TEST-REPORT.md`) |
+| `npm run bench:seed` | Build the benchmark catalog in `var/bench/catalog` (2,800 titles, 10,800 episodes, 60,000 playback sessions; deterministic) |
+| `npm run bench:serve` | Serve that catalog with the production build on port 18600 (isolated; no TMDB, no daily check) |
+| `npm run bench:journeys -- --label=NAME` | Measure the viewer journeys in a browser (desktop and phone profiles) → `test-results/journeys-NAME.json` |
+| `npm run bench:stress -- --label=NAME` | Stress test workloads A–D against the bench server → `test-results/stress-NAME.json` |
 | `npm run screenshot` | Save screenshots of the running site to `test-results/screenshots/` (as a returning visitor, so the intro never covers them; `SCREENSHOT_URL=http://127.0.0.1:8080` for a production build) |
 | `npm run access:owner` | Set or rotate the owner password (hidden input; ends owner sessions) |
 | `npm run access:moderator` | Set or rotate the shared moderator password (ends moderator sessions) |

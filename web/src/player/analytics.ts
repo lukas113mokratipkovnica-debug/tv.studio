@@ -11,9 +11,14 @@ export class PlaybackReporter {
   private readonly viewer = viewerId();
 
   constructor(
-    private readonly titleId: string,
-    private readonly episodeId: string | undefined,
+    readonly titleId: string,
+    readonly episodeId: string | undefined,
   ) {}
+
+  /** Same film or episode: Try Again and reconnects keep one playback (one start). */
+  covers(titleId: string, episodeId: string | undefined): boolean {
+    return this.titleId === titleId && this.episodeId === episodeId;
+  }
 
   send(type: PlaybackEventType, extra: { errorCode?: string; errorMessage?: string } = {}, useBeacon = false): void {
     const body = JSON.stringify({

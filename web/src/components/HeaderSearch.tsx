@@ -290,13 +290,17 @@ export function HeaderSearch({ open, onOpenChange }: Props) {
               onPointerMove={() => setActive(index)}
               data-testid="header-search-result"
               data-title-id={title.id}
+              data-available={title.available === false ? 'false' : 'true'}
             >
               <span className="search-result__art">
                 <Artwork image={title.poster} alt="" sizes="48px" shape="poster" />
               </span>
               <span className="search-result__text">
                 <span className="search-result__name">{title.name}</span>
-                <span className="search-result__meta">{titleMeta(title)}</span>
+                <span className="search-result__meta">
+                  {titleMeta(title)}
+                  {title.available === false && <span className="search-result__soon"> · Coming soon</span>}
+                </span>
               </span>
             </Link>
           ))}

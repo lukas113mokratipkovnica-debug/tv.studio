@@ -27,13 +27,72 @@ function warmUp(titleId: string, episodeId?: string) {
   prefetchPlayback(titleId, episodeId);
 }
 
+/**
+ * The hero's play action is the likeliest next step: once the page is idle, fetch the
+ * player code (about 20 kB) and the playback details for it, so Play starts sooner even
+ * on touch screens, which have no hover to warm it up. Never on a slow or data-saving
+ * connection.
+ */
+function useIdleWarmUp(titleId: string, episodeId?: string) {
+  useEffect(() => {
+    const connection = (navigator as Navigator & { connection?: { saveData?: boolean; effectiveType?: string } }).connection;
+    if (connection?.saveData || /2g/.test(connection?.effectiveType ?? '')) return;
+    const run = () => warmUp(titleId, episodeId);
+    if (typeof window.requestIdleCallback === 'function') {
+      const id = window.requestIdleCallback(run, { timeout: 3000 });
+      return () => window.cancelIdleCallback(id);
+    }
+    const id = window.setTimeout(run, 1500);
+    return () => window.clearTimeout(id);
+  }, [titleId, episodeId]);
+}
+
 /** Returning viewers: the exact episode and position to pick up from. */
 function watchedText(entry: ProgressEntry): string {
   return `${formatClock(entry.position)} of ${formatClock(entry.duration)} watched`;
 }
 
+function minutesLeft(entry: ProgressEntry): string {
+  return `${Math.max(1, Math.round(Math.max(0, entry.duration - entry.position) / 60))} min left`;
+}
+
 function ResumeStage({ entry, focus }: { entry: ProgressEntry; focus?: FocalPoint | null }) {
   const path = watchPath(entry.titleId, entry.episodeId);
+  useIdleWarmUp(entry.titleId, entry.episodeId);
+  if (entry.upNext) {
+    // The previous episode was finished: the next one starts with one action.
+    return (
+      <Stage
+        testId="hero"
+        variant="resume"
+        landscape={entry.backdrop}
+        portrait={null}
+        focus={focus}
+        kicker="Up next"
+        heading={entry.titleName}
+        lines={[entry.episodeLabel ?? 'Next episode', 'You finished the previous episode']}
+        primary={
+          <Link
+            to={path}
+            className="button button--play button--large"
+            data-testid="watch-now"
+            data-kind="next"
+            onPointerEnter={() => warmUp(entry.titleId, entry.episodeId)}
+            onFocus={() => warmUp(entry.titleId, entry.episodeId)}
+          >
+            <Icon name="play" size={20} />
+            Play Next Episode
+            {entry.episodeLabel && <span className="button__detail">{entry.episodeLabel.split(' ')[0]}</span>}
+          </Link>
+        }
+        secondary={
+          <Link to={`/title/${encodeURIComponent(entry.titleId)}`} className="button button--quiet button--large" data-testid="hero-details">
+            Details
+          </Link>
+        }
+      />
+    );
+  }
   return (
     <Stage
       testId="hero"
@@ -45,7 +104,7 @@ function ResumeStage({ entry, focus }: { entry: ProgressEntry; focus?: FocalPoin
       heading={entry.titleName}
       lines={[
         entry.episodeLabel ?? 'Film',
-        `Stopped at ${formatClock(entry.position)} of ${formatClock(entry.duration)}`,
+        `Stopped at ${formatClock(entry.position)} of ${formatClock(entry.duration)} · ${minutesLeft(entry)}`,
       ]}
       progress={{ fraction: entry.position / entry.duration, text: watchedText(entry) }}
       primary={
@@ -74,6 +133,7 @@ function ResumeStage({ entry, focus }: { entry: ProgressEntry; focus?: FocalPoin
 /** New viewers: one featured title and a way into the catalog. */
 function FeatureStage({ title }: { title: TitleSummary }) {
   const target = summaryTarget(title);
+  useIdleWarmUp(title.id, /[?&]episode=([^&]+)/.exec(target.path)?.[1]);
   const details = [
     String(title.year),
     title.kind === 'movie' ? formatRuntime(title.runtimeMinutes ?? 0) : title.seasonCount === 1 ? '1 season' : `${title.seasonCount ?? 0} seasons`,
@@ -122,23 +182,29 @@ function FeatureStage({ title }: { title: TitleSummary }) {
 }
 
 function ResumeCard({ entry }: { entry: ProgressEntry }) {
-  const left = Math.max(0, entry.duration - entry.position);
   return (
     <div className="still-card still-card--resume" data-testid="continue-card" data-title-id={entry.titleId}>
       <Link
         to={watchPath(entry.titleId, entry.episodeId)}
         className="still-card__link"
         data-row-item=""
-        aria-label={`Resume ${entry.titleName}${entry.episodeLabel ? `, ${entry.episodeLabel}` : ''} at ${formatClock(entry.position)}`}
+        aria-label={
+          entry.upNext
+            ? `Play next episode of ${entry.titleName}${entry.episodeLabel ? `, ${entry.episodeLabel}` : ''}`
+            : `Resume ${entry.titleName}${entry.episodeLabel ? `, ${entry.episodeLabel}` : ''} at ${formatClock(entry.position)}`
+        }
+        onPointerEnter={() => warmUp(entry.titleId, entry.episodeId)}
+        onFocus={() => warmUp(entry.titleId, entry.episodeId)}
       >
         <span className="still-card__frame">
           <Artwork image={entry.backdrop} alt="" sizes="(min-width: 768px) 320px, 72vw" fallbackLabel={entry.titleName} />
-          <ProgressLine fraction={entry.position / entry.duration} text={watchedText(entry)} />
+          {!entry.upNext && <ProgressLine fraction={entry.position / entry.duration} text={watchedText(entry)} />}
         </span>
-        <span className="still-card__kicker">{entry.episodeLabel ?? 'Film'}</span>
+        <span className="still-card__kicker">{entry.upNext ? 'Up next' : entry.episodeLabel ? entry.episodeLabel.split(' ')[0] : 'Film'}</span>
         <span className="still-card__name">{entry.titleName}</span>
+        {entry.episodeLabel && <span className="still-card__episode">{entry.episodeLabel.split(' ').slice(1).join(' ')}</span>}
         <span className="still-card__meta">
-          {formatClock(entry.position)} · {Math.max(1, Math.round(left / 60))} min left
+          {entry.upNext ? `${entry.episodeLabel?.split(' ')[0] ?? 'Next episode'} · Not started` : `${formatClock(entry.position)} · ${minutesLeft(entry)}`}
         </span>
       </Link>
       <button
@@ -179,11 +245,11 @@ function EpisodeCard({ episode }: { episode: NewEpisode }) {
   );
 }
 
-function HomeSkeleton() {
+function HomeSkeleton({ resume }: { resume?: ProgressEntry }) {
   return (
-    <div className="home" aria-busy="true" role="status" aria-label="Loading films and series">
-      <div className="stage stage--skeleton" />
-      <div className="home__shelves">
+    <div className="home">
+      {resume ? <ResumeStage entry={resume} /> : <div className="stage stage--skeleton" aria-hidden="true" />}
+      <div className="home__shelves" aria-busy="true" role="status" aria-label="Loading films and series">
         {[0, 1].map((r) => (
           <div key={r} className="row row--poster">
             <div className="skeleton skeleton--heading" />
@@ -212,11 +278,20 @@ export default function HomePage() {
   const { data, error, loading, reload } = useAsync(() => api.home(), []);
   const resume = useContinueWatching();
 
-  if (loading && !data) return <HomeSkeleton />;
-  if (error && !data) return <div className="page"><ErrorState message={error.message} onRetry={reload} /></div>;
+  const [current, ...earlier] = resume;
+  // A returning viewer's hero comes from this device alone: it shows (and its Resume works)
+  // at once, without waiting for the catalog.
+  if (loading && !data) return <HomeSkeleton resume={current} />;
+  if (error && !data) {
+    return (
+      <div className="home">
+        {current && <ResumeStage entry={current} />}
+        <div className="page"><ErrorState message={error.message} onRetry={reload} /></div>
+      </div>
+    );
+  }
   if (!data) return null;
 
-  const [current, ...earlier] = resume;
   const hasTitles = data.rows.some((row) => row.titles.length > 0);
   return (
     <div className="home">

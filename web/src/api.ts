@@ -37,6 +37,8 @@ export interface TitleSummary {
   playableEpisodeCount?: number;
   /** When the title was published (ms since epoch); null for older library entries. */
   publishedAt?: number | null;
+  /** Something can be played now (a film with a source, a series with a playable episode). */
+  available?: boolean;
 }
 
 /** A recently published episode of a published series (home "New Episodes" shelf). */
@@ -79,7 +81,6 @@ export interface TitleDetail extends TitleSummary {
   /** The film's own credits and licence (not the site's footer credits). */
   credits?: FilmCredits | null;
   status?: 'published' | 'draft';
-  available?: boolean;
   seasons?: { season: number; episodes: Episode[] }[];
 }
 
@@ -108,6 +109,8 @@ export interface EpisodeRef {
   season: number;
   episode: number;
   name: string;
+  /** Next episode only: false when it is listed but has nothing to play yet. */
+  available?: boolean;
 }
 
 export interface MediaSource {

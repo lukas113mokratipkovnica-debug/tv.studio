@@ -1,5 +1,6 @@
 #include "catalog.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <variant>
 #include <vector>
@@ -92,14 +93,6 @@ json still(const std::string& title_id, const std::string& episode_id, std::int6
                9.0 / 16.0, version);
 }
 
-std::vector<std::string> genres_for(Database& db, const std::string& title_id) {
-  std::vector<std::string> out;
-  auto q = db.prepare("SELECT genre FROM title_genres WHERE title_id = ?1 ORDER BY genre;");
-  q.bind(1, title_id);
-  while (q.step()) out.push_back(q.text(0));
-  return out;
-}
-
 constexpr const char* kSummaryColumns =
     "t.id, t.kind, t.name, t.synopsis, t.year, t.maturity_rating, t.runtime_seconds, t.featured,"
     " (SELECT COUNT(DISTINCT season_number) FROM episodes e WHERE e.title_id = t.id AND e.status = 'published'),"
@@ -107,7 +100,10 @@ constexpr const char* kSummaryColumns =
     " t.status, t.poster_mode, t.poster_url, t.backdrop_mode, t.backdrop_url, t.artwork_version, t.published_at, t.backdrop_focus,"
     // Published episodes that have something to play (18).
     " (SELECT COUNT(*) FROM episodes e WHERE e.title_id = t.id AND e.status = 'published'"
-    "   AND EXISTS (SELECT 1 FROM media_sources m WHERE m.episode_id = e.id))";
+    "   AND EXISTS (SELECT 1 FROM media_sources m WHERE m.episode_id = e.id)),"
+    // A film has a source (19); genres in one go instead of one query per row (20).
+    " EXISTS (SELECT 1 FROM media_sources m WHERE m.title_id = t.id AND m.episode_id IS NULL),"
+    " (SELECT group_concat(genre, char(31)) FROM title_genres g WHERE g.title_id = t.id)";
 
 // A title can be played: a movie has a source; a series has a published episode with one.
 constexpr const char* kPlayable =
@@ -118,7 +114,20 @@ constexpr const char* kPlayable =
 // Public queries only ever see published titles.
 constexpr const char* kPublished = "t.status = 'published'";
 
-json summary_from_row(Database& db, const Statement& q) {
+std::vector<std::string> split_genres(const std::string& joined) {
+  std::vector<std::string> out;
+  std::size_t start = 0;
+  while (!joined.empty() && start <= joined.size()) {
+    const auto end = joined.find('\x1f', start);
+    out.push_back(joined.substr(start, end == std::string::npos ? std::string::npos : end - start));
+    if (end == std::string::npos) break;
+    start = end + 1;
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+json summary_from_row(const Statement& q) {
   const std::string id = q.text(0);
   const std::string kind = q.text(1);
   json j = {{"id", id},
@@ -128,7 +137,7 @@ json summary_from_row(Database& db, const Statement& q) {
             {"year", q.int64(4)},
             {"maturityRating", q.text(5)},
             {"featured", q.int64(7) != 0},
-            {"genres", genres_for(db, id)},
+            {"genres", q.is_null(20) ? std::vector<std::string>{} : split_genres(q.text(20))},
             {"poster", artwork(id, "poster", q.text(11), q.text(12), q.int64(15))},
             {"backdrop", artwork(id, "backdrop", q.text(13), q.text(14), q.int64(15))},
             {"backdropFocus", backdrop_focus_json(q.text(17))},
@@ -144,6 +153,9 @@ json summary_from_row(Database& db, const Statement& q) {
     j["episodeCount"] = q.int64(9);
     j["playableEpisodeCount"] = q.int64(18);
   }
+  // Something can be played now (a film with a source, a series with a playable episode);
+  // cards mark the rest as not available yet before anyone clicks.
+  j["available"] = kind == "movie" ? q.int64(19) != 0 : q.int64(18) > 0;
   return j;
 }
 
@@ -198,7 +210,7 @@ json list_kind(Database& db, const std::string& kind, int limit) {
                       " FROM titles t WHERE t.kind = ?1 AND " + kPublished +
                       " ORDER BY t.featured DESC, t.year DESC, t.name LIMIT ?2;");
   q.bind(1, kind).bind(2, limit);
-  while (q.step()) items.push_back(summary_from_row(db, q));
+  while (q.step()) items.push_back(summary_from_row(q));
   return items;
 }
 }  // namespace
@@ -209,7 +221,7 @@ json catalog_home(Database& db, std::int64_t now) {
     // The hero always offers something that plays.
     auto q = db.prepare(std::string("SELECT ") + kSummaryColumns + " FROM titles t WHERE " + kPublished + " AND " +
                         kPlayable + " ORDER BY t.featured DESC, t.published_at DESC, t.name LIMIT 1;");
-    if (q.step()) featured = summary_from_row(db, q);
+    if (q.step()) featured = summary_from_row(q);
   }
   // Recently Added: playable titles by publication date, newest first, last 90 days.
   json recent = json::array();
@@ -219,7 +231,7 @@ json catalog_home(Database& db, std::int64_t now) {
                         " AND t.published_at IS NOT NULL AND t.published_at >= ?1"
                         " ORDER BY t.published_at DESC, t.name LIMIT 20;");
     q.bind(1, now - kRecentWindowMs);
-    while (q.step()) recent.push_back(summary_from_row(db, q));
+    while (q.step()) recent.push_back(summary_from_row(q));
   }
   return {{"featured", featured},
           {"recentlyAdded", recent},
@@ -278,7 +290,7 @@ json catalog_list(Database& db, const TitleQuery& query) {
                       limit_p + " OFFSET " + offset_p + ";");
   bind_all(q);
   json items = json::array();
-  while (q.step()) items.push_back(summary_from_row(db, q));
+  while (q.step()) items.push_back(summary_from_row(q));
   return {{"items", items}, {"total", total}, {"limit", query.limit}, {"offset", query.offset}};
 }
 
@@ -296,7 +308,7 @@ std::optional<json> catalog_title(Database& db, const std::string& id, bool incl
                       (include_drafts ? "" : std::string(" AND ") + kPublished) + ";");
   q.bind(1, id);
   if (!q.step()) return std::nullopt;
-  json j = summary_from_row(db, q);
+  json j = summary_from_row(q);
   j["status"] = q.text(10);
   {
     // Film credits and licence (from the title folder), shown apart from the site footer.
@@ -390,14 +402,21 @@ std::optional<json> playback_info(Database& db, const std::string& title_id,
     result["episode"] = {{"id", *episode_id}, {"season", season}, {"episode", number}, {"name", q.text(3)}};
 
     auto next = db.prepare(
-        "SELECT id, season_number, episode_number, name FROM episodes WHERE title_id = ?1" + episode_filter +
+        "SELECT id, season_number, episode_number, name,"
+        " EXISTS (SELECT 1 FROM media_sources m WHERE m.episode_id = episodes.id) FROM episodes WHERE title_id = ?1" +
+        episode_filter +
         " AND (season_number > ?2 OR (season_number = ?2 AND episode_number > ?3))"
         " ORDER BY season_number, episode_number LIMIT 1;");
     next.bind(1, title_id).bind(2, season).bind(3, number);
     result["nextEpisode"] = nullptr;
     if (next.step()) {
-      result["nextEpisode"] = {
-          {"id", next.text(0)}, {"season", next.int64(1)}, {"episode", next.int64(2)}, {"name", next.text(3)}};
+      // available: false when the next episode is listed but has nothing to play yet; the
+      // player then neither counts down to it nor queues it in Continue Watching.
+      result["nextEpisode"] = {{"id", next.text(0)},
+                               {"season", next.int64(1)},
+                               {"episode", next.int64(2)},
+                               {"name", next.text(3)},
+                               {"available", next.int64(4) != 0}};
     }
     auto previous = db.prepare(
         "SELECT id, season_number, episode_number, name FROM episodes WHERE title_id = ?1" + episode_filter +

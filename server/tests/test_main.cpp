@@ -1196,6 +1196,48 @@ TEST(collector_command_runs_through_the_same_import) {
   fs::remove_all(dir, ec);
 }
 
+TEST(summaries_say_what_can_be_played_before_the_click) {
+  TempDb t;
+  seed_catalog(*t.db);
+  t.db->exec(R"SQL(
+INSERT INTO titles (id, kind, name, synopsis, year, runtime_seconds, featured, created_at, updated_at) VALUES
+  ('listed-only', 'movie', 'Listed Only', 'Catalog entry without a video.', 2024, 90, 0, 4, 4);
+INSERT INTO title_genres VALUES ('listed-only', 'Drama'), ('listed-only', 'Comedy');
+INSERT INTO episodes (id, title_id, season_number, episode_number, name, synopsis, runtime_seconds, has_still) VALUES
+  ('northbound-s01e03', 'northbound', 1, 3, 'Not Yet', 'Listed, no video yet.', 40, 0);
+)SQL");
+  std::map<std::string, nlohmann::json> by_id;
+  for (const auto& item : catalog_list(*t.db, TitleQuery{})["items"]) by_id[item["id"].get<std::string>()] = item;
+  EXPECT(by_id["glass-harbor"]["available"].get<bool>());
+  EXPECT(!by_id["listed-only"]["available"].get<bool>());
+  EXPECT(by_id["northbound"]["available"].get<bool>());
+  EXPECT_EQ(by_id["northbound"]["episodeCount"].get<int>(), 3);
+  EXPECT_EQ(by_id["northbound"]["playableEpisodeCount"].get<int>(), 2);
+  // Genres come from the same query (no query per row) and stay sorted.
+  EXPECT_EQ(by_id["listed-only"]["genres"].dump(), std::string(R"(["Comedy","Drama"])"));
+  EXPECT_EQ(by_id["percent-test"]["genres"].dump(), std::string("[]"));
+  EXPECT(!(*catalog_title(*t.db, "listed-only"))["available"].get<bool>());
+
+  // The player learns whether the next episode can be played.
+  auto second = playback_info(*t.db, "northbound", std::string("northbound-s01e02"));
+  EXPECT(second.has_value() && (*second)["nextEpisode"]["id"] == "northbound-s01e03");
+  EXPECT(second.has_value() && !(*second)["nextEpisode"]["available"].get<bool>());
+  auto first = playback_info(*t.db, "northbound", std::nullopt);
+  EXPECT(first.has_value() && (*first)["nextEpisode"]["available"].get<bool>());
+}
+
+TEST(episode_source_checks_use_an_index) {
+  // Without migration 9, SQLite 3.45 scanned every source for every episode (3.1 s for the
+  // home page of a 2,800-title catalog).
+  TempDb t;
+  auto q = t.db->prepare(
+      "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM episodes e WHERE EXISTS"
+      " (SELECT 1 FROM media_sources m WHERE m.episode_id = e.id);");
+  std::string plan;
+  while (q.step()) plan += q.text(3) + "\n";
+  EXPECT(plan.find("idx_media_sources_episode") != std::string::npos);
+}
+
 TEST(scheduler_survives_errors_and_stops_promptly) {
   // A database that cannot be opened (its folder is a file) makes every attempt fail; the
   // scheduler must keep running and retry instead of ending, and stop() must not wait out

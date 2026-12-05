@@ -432,6 +432,12 @@ UPDATE titles SET
 -- checksum of the imported file. Shown on the title page, apart from the site footer.
 ALTER TABLE titles ADD COLUMN credits TEXT NOT NULL DEFAULT '';
 )SQL"},
+      {9, "index episode sources for the playable checks", R"SQL(
+-- "Does this episode have a source?" runs for every episode of every series in a catalog
+-- response. Without this index SQLite 3.45 (the system library) scans media_sources for
+-- each episode: 3.1 s for the home page with 2,800 titles and 10,800 episodes, 20 ms with it.
+CREATE INDEX IF NOT EXISTS idx_media_sources_episode ON media_sources (episode_id) WHERE episode_id IS NOT NULL;
+)SQL"},
   };
   return list;
 }
