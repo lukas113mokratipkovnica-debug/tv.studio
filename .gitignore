@@ -1,0 +1,12 @@
+# Local environment
+.env
+.env.*
+!.env.example
+
+# Local runtime data (database, media)
+/var/
+
+# Dependencies and build output
+node_modules/
+build/
+dist/
