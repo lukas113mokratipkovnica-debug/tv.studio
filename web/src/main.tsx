@@ -4,8 +4,10 @@ import { createBrowserRouter, RouterProvider } from 'react-router';
 
 import { Layout } from './components/Layout';
 import { Loading } from './components/Status';
-import { endIntro, startIntroIfEligible } from './lib/intro';
+import { StudioSignature } from './components/StudioSignature';
+import { endIntro, isIntroPlaying, startIntroIfEligible } from './lib/intro';
 import { prefetchFromLocation } from './lib/prefetch';
+import { startSignature } from './lib/signature';
 import HomePage from './pages/HomePage';
 import './styles.css';
 
@@ -50,6 +52,9 @@ const router = createBrowserRouter([
   { path: '/admin', element: deferred(<AccessEntry />) },
 ]);
 
+// The one studio-signature scheduler for the whole visit (lib/signature.ts).
+const signature = startSignature(isIntroPlaying);
+
 // Any navigation ends the intro (the page underneath is inert, so this is a history
 // navigation such as Back).
 {
@@ -58,6 +63,7 @@ const router = createBrowserRouter([
     const next = state.location.pathname + state.location.search;
     if (next !== path) endIntro('navigation');
     path = next;
+    signature.poke();
   });
 }
 
@@ -66,5 +72,6 @@ if (!root) throw new Error('Missing #root element.');
 createRoot(root).render(
   <StrictMode>
     <RouterProvider router={router} />
+    <StudioSignature scheduler={signature} />
   </StrictMode>,
 );

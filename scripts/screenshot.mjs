@@ -15,9 +15,30 @@ const base = process.env.SCREENSHOT_URL || `http://127.0.0.1:${env.WEB_PORT || 5
 const out = join(repoRoot, 'test-results', 'screenshots');
 mkdirSync(out, { recursive: true });
 
+// Returning-visitor state: the first-visit intro (milfStudios.introSeen) would otherwise
+// cover the page. Reduced motion shows every shelf at once instead of revealing it on
+// scroll, so a full-page capture has no soft rows below the fold.
+const returning = {
+  storageState: { cookies: [], origins: [{ origin: new URL(base).origin, localStorage: [{ name: 'milfStudios.introSeen', value: '1' }] }] },
+  reducedMotion: 'reduce',
+};
+
+// Scroll through the page so lazy posters load before a full-page capture.
+async function settle(page) {
+  await page.evaluate(async () => {
+    for (let y = 0; y < document.documentElement.scrollHeight; y += 500) {
+      window.scrollTo(0, y);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    }
+    window.scrollTo(0, 0);
+  });
+  await page.waitForLoadState('networkidle');
+  await page.waitForTimeout(300);
+}
+
 const browser = await chromium.launch();
 try {
-  const desktop = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const desktop = await (await browser.newContext({ ...returning, viewport: { width: 1440, height: 900 } })).newPage();
   const shots = [
     ['home', '/', '[data-testid=hero]'],
     ['browse', '/browse', '[data-testid=results]'],
@@ -27,7 +48,7 @@ try {
   for (const [name, path, selector] of shots) {
     await desktop.goto(base + path);
     await desktop.waitForSelector(selector, { timeout: 15000 });
-    await desktop.waitForTimeout(500);
+    await settle(desktop);
     await desktop.screenshot({ path: join(out, `${name}.png`), fullPage: true });
     console.log(`Saved test-results/screenshots/${name}.png`);
   }
@@ -42,10 +63,10 @@ try {
   await desktop.screenshot({ path: join(out, 'watch.png') });
   console.log('Saved test-results/screenshots/watch.png');
 
-  const phone = await (await browser.newContext({ ...devices['iPhone 13'] })).newPage();
+  const phone = await (await browser.newContext({ ...devices['iPhone 13'], ...returning })).newPage();
   await phone.goto(base + '/');
   await phone.waitForSelector('[data-testid=hero]');
-  await phone.waitForTimeout(500);
+  await settle(phone);
   await phone.screenshot({ path: join(out, 'home-phone.png'), fullPage: true });
   console.log('Saved test-results/screenshots/home-phone.png');
 } finally {

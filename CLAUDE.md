@@ -24,10 +24,14 @@ dashboard are UTC.
   (`.is-searching`) or with `:focus-within`. Only `data-hidden` is toggled; CSS animates
   transform/opacity. Content offsets by `--masthead-space`; the home hero and title page
   run under it.
-- Search (`HeaderSearch.tsx`): icon at the far right (`nav-search`), field revealed right to
-  left with `clip-path`, focused inside the same tap (`flushSync`, needed for the iPhone
-  keyboard). Requests are aborted and sequenced so stale responses never win. Escape
-  returns focus to the icon. Must fit at 320 px (input, clear, close).
+- Search (`HeaderSearch.tsx`): the magnifier (`nav-search`) is anchored at the upper right
+  and never moves; the field's right edge stays on it and its left edge travels left
+  (`clip-path`, 280 ms, shadow + ice-blue edge light, no scaling). The icon is the right
+  end of the open field; results share the same right edge. Mouse hover opens without
+  focus and closes on leave unless focus is in the field or text is typed; click/tap
+  opens and focuses in the same gesture (`flushSync`, needed for the iPhone keyboard).
+  Requests are aborted and sequenced so stale responses never win. Escape returns focus
+  to the icon; an outside tap closes. Must fit at 320 px (input, clear, close, icon).
 - Scroll reveal (`lib/reveal.ts`, `[data-reveal]` in styles.css): one shared
   IntersectionObserver, a 64–80 px band, one layout read per block at mount, never on the
   hero, footer, player or dialogs; focus reveals at once; reduced motion disables it.
@@ -56,6 +60,23 @@ starts; storage errors mean no intro). It owns the lock (`inert` on `#root`, scr
 blocked, media paused), the 10 s deadline (2.6 s reduced motion), Skip/Escape and cleanup.
 The scene (`web/src/intro/`) is a lazy chunk requested only when the intro plays. Tests set
 the flag through `storageState` in `playwright.config.ts`; `tests/e2e/intro.spec.ts` opts out.
+The two studio credits appear lower left during the 5.80–8.40 s hold (`.intro-credits`,
+first "Developed by Lucas", then "Special credits to MILF Community") and fade with the
+scene from 8.4 s; reduced motion shows them still.
+
+## Studio credits and signature (do not break)
+- Exact credits everywhere: `Developed by Lucas` and `Special credits to MILF Community`.
+  Footer: wordmark, the slogan `Press play. Feel the frame.` beneath it, the copyright on
+  its own line (no tagline), and "Special credits to MILF Community" as the last line.
+- Floating signature: one scheduler (`web/src/lib/signature.ts`, created once in
+  `main.tsx`) and one component (`components/StudioSignature.tsx`, mounted beside the
+  router). Eligible browsing time only: 60–90 s, type both lines, hold 2 min, fade 400 ms,
+  then a new 5–8 min delay. Paused and hidden for a hidden tab, the intro, `/watch` or
+  any playing media, fullscreen, private panels, open dialogs and active search; time is
+  counted in clamped steps so no missed cycles fire. Decorative (`aria-hidden`), no
+  pointer events, safe-area aware, lifts above `[data-bottom-dock]`, hides while the
+  footer credits are in view; reduced motion shows complete lines.
+- Tests: `tests/e2e/signature.spec.ts` (Playwright `page.clock`, `Math.random` pinned).
 
 ## Catalog sync (do not break)
 - One import path: `DiscoveryService::apply()` (server/src/discovery.cpp) serves the 04:00

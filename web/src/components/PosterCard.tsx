@@ -9,9 +9,10 @@ import { Icon } from './Icon';
 export const POSTER_SIZES = '(min-width: 1200px) 200px, (min-width: 768px) 180px, (min-width: 480px) 30vw, 42vw';
 
 export function titleMeta(title: TitleSummary): string {
-  return title.kind === 'movie'
-    ? `Film · ${title.year}`
-    : `Series · ${title.seasonCount === 1 ? '1 season' : `${title.seasonCount ?? 0} seasons`}`;
+  if (title.kind === 'movie') return `Film · ${title.year}`;
+  // No episode list yet: say "Series" rather than "0 seasons".
+  const seasons = title.seasonCount ?? 0;
+  return seasons > 0 ? `Series · ${seasons === 1 ? '1 season' : `${seasons} seasons`}` : `Series · ${title.year}`;
 }
 
 /**

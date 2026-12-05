@@ -386,6 +386,75 @@
   100% { opacity: 0; transform: translateX(calc(var(--cap) * 3.45)); }
 }
 
+/* ---- Credits: lower left, during the 5.80-8.40 s hold ------------------------
+   Small silver type with wide tracking; one ice-blue rule is the only accent. The
+   centre wordmark stays dominant. They fade with the scene from 8.4 s. */
+.intro-credits {
+  position: absolute;
+  left: max(24px, env(safe-area-inset-left));
+  bottom: max(24px, env(safe-area-inset-bottom));
+  display: grid;
+  gap: 10px;
+  padding-left: 14px;
+  max-width: calc(100% - 48px);
+  font-family: var(--font);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  line-height: 1.3;
+  letter-spacing: 0.22em;
+  text-transform: uppercase;
+  color: #c6d2dd;
+  text-shadow: 0 1px 0 rgba(4, 10, 16, 0.85);
+}
+
+.intro-credits::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 2px;
+  bottom: 2px;
+  width: 1px;
+  background: linear-gradient(180deg, rgba(142, 223, 255, 0.9), rgba(142, 223, 255, 0.15));
+  transform-origin: top;
+}
+
+.intro-credits__line {
+  margin: 0;
+}
+
+.intro-credits__line--2 {
+  color: #a9b8c6;
+}
+
+.intro-scene:not(.intro-scene--still) .intro-credits::before {
+  animation: intro-credit-rule 600ms cubic-bezier(0.2, 0.6, 0.3, 1) 5800ms both;
+}
+.intro-scene:not(.intro-scene--still) .intro-credits__line {
+  animation: intro-credit-in 700ms cubic-bezier(0.2, 0.6, 0.3, 1) both;
+}
+.intro-scene:not(.intro-scene--still) .intro-credits__line--1 { animation-delay: 5900ms; }
+.intro-scene:not(.intro-scene--still) .intro-credits__line--2 { animation-delay: 6650ms; }
+
+@keyframes intro-credit-rule {
+  from { opacity: 0; transform: scaleY(0); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes intro-credit-in {
+  from { opacity: 0; transform: translateX(-6px); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Narrow phones: sit above the Skip button so the two never meet. */
+@media (max-width: 560px) {
+  .intro-credits {
+    left: max(16px, env(safe-area-inset-left));
+    bottom: calc(max(16px, env(safe-area-inset-bottom)) + 60px);
+    font-size: 0.625rem;
+    letter-spacing: 0.18em;
+  }
+}
+
 /* ---- Leave: wordmark fades from 8.4 s -------------------------------------- */
 @keyframes intro-scene-out {
   from { opacity: 1; }

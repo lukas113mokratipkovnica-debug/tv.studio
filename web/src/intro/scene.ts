@@ -180,7 +180,15 @@ export function mountScene(container: HTMLElement, { reduced, startedAt }: Intro
   const sweep = el('div', 'intro-scene__sweep');
   studios.append(sweep);
   word.append(row, studios);
-  scene.append(word);
+  // Studio credits: lower left, revealed during the 5.80-8.40 s hold, faded with the scene.
+  const credits = el('div', 'intro-credits');
+  credits.setAttribute('data-testid', 'intro-credits');
+  for (const [i, text] of ['Developed by Lucas', 'Special credits to MILF Community'].entries()) {
+    const line = el('p', `intro-credits__line intro-credits__line--${i + 1}`);
+    line.textContent = text;
+    credits.append(line);
+  }
+  scene.append(word, credits);
   container.append(scene);
 
   // Shared vanishing point: the centre of the screen, slightly above the middle.

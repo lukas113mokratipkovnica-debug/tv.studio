@@ -31,7 +31,10 @@ export interface TitleSummary {
   backdropFocus?: FocalPoint | null;
   runtimeMinutes?: number;
   seasonCount?: number;
+  /** Episodes in the list we hold; 0 means the episode list is not known yet. */
   episodeCount?: number;
+  /** Of those, the episodes that can be played now. */
+  playableEpisodeCount?: number;
   /** When the title was published (ms since epoch); null for older library entries. */
   publishedAt?: number | null;
 }

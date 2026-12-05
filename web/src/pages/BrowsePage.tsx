@@ -83,27 +83,30 @@ export default function BrowsePage({ mode = 'browse' }: { mode?: 'browse' | 'sea
             inputMode="search"
             enterKeyHint="search"
             autoComplete="off"
-            placeholder="Search movies, shows, genres, or episodes"
+            placeholder="Search films and series"
             value={draft}
             maxLength={100}
             onChange={(event) => setDraft(event.target.value)}
             data-testid="search-input"
           />
         </div>
-        <fieldset className="segmented">
+        {/* Labelled like Genre and Sort by: the label above, the pill control below. */}
+        <fieldset className="field field--group">
           <legend className="field__label">Type</legend>
-          {TYPES.map((option) => (
-            <button
-              key={option.value || 'all'}
-              type="button"
-              className={`segmented__option${type === option.value ? ' is-selected' : ''}`}
-              aria-pressed={type === option.value}
-              onClick={() => update({ type: option.value })}
-              data-testid={`type-${option.value || 'all'}`}
-            >
-              {option.label}
-            </button>
-          ))}
+          <div className="segmented">
+            {TYPES.map((option) => (
+              <button
+                key={option.value || 'all'}
+                type="button"
+                className={`segmented__option${type === option.value ? ' is-selected' : ''}`}
+                aria-pressed={type === option.value}
+                onClick={() => update({ type: option.value })}
+                data-testid={`type-${option.value || 'all'}`}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
         </fieldset>
         <div className="field">
           <label htmlFor={genreId} className="field__label">

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router';
 
@@ -21,12 +21,20 @@ type Results =
 /** Typing pause before a request, and when a request counts as slow. */
 const DEBOUNCE_MS = 140;
 const SLOW_MS = 2_500;
+/** Grace period before a hover-opened field closes after the pointer leaves it. */
+const HOVER_CLOSE_MS = 320;
 
 /**
- * Header search. At rest only the magnifying glass shows, at the right edge of the header.
- * Activating it reveals the field from that edge towards the left and focuses the input
- * in the same tap, so the iPhone keyboard opens at once. Results come from the catalog as
- * the visitor types; an older response never replaces the results of a newer query.
+ * Header search. At rest only the magnifying glass shows, at the upper right of the
+ * header. The field opens from it towards the left: its right edge and the icon never
+ * move, the icon becomes the right end of the open field, and the left edge travels left.
+ *   - Mouse hover opens the field without taking focus; it closes again when the pointer
+ *     leaves (icon, field and results count as one area) unless the visitor typed or
+ *     clicked into it.
+ *   - Click or tap opens it and focuses the input in the same gesture, so the iPhone
+ *     keyboard opens at once.
+ * Results come from the catalog as the visitor types; an older response never replaces
+ * the results of a newer query.
  */
 export function HeaderSearch({ open, onOpenChange }: Props) {
   const navigate = useNavigate();
@@ -38,18 +46,26 @@ export function HeaderSearch({ open, onOpenChange }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const sequence = useRef(0);
+  const hoverTimer = useRef(0);
   const fieldId = useId();
   const listId = useId();
   const term = query.trim();
 
+  const cancelHoverClose = () => {
+    window.clearTimeout(hoverTimer.current);
+    hoverTimer.current = 0;
+  };
+
   const openSearch = () => {
+    cancelHoverClose();
     // Render the open state synchronously, then focus inside the same user gesture:
     // iOS only raises the keyboard for a focus() that happens during the tap.
-    flushSync(() => onOpenChange(true));
+    if (!open) flushSync(() => onOpenChange(true));
     inputRef.current?.focus({ preventScroll: true });
   };
 
   const close = (returnFocus: boolean) => {
+    cancelHoverClose();
     onOpenChange(false);
     setActive(-1);
     if (returnFocus) triggerRef.current?.focus({ preventScroll: true });
@@ -150,6 +166,28 @@ export function HeaderSearch({ open, onOpenChange }: Props) {
     }
   };
 
+  // Mouse only: touch and pen pointers also send enter/leave events around a tap.
+  const onPointerEnter = (event: ReactPointerEvent) => {
+    if (event.pointerType !== 'mouse') return;
+    cancelHoverClose();
+    if (!open) onOpenChange(true); // Opens without focus: hover never steals the caret.
+  };
+  const onPointerLeave = (event: ReactPointerEvent) => {
+    if (event.pointerType !== 'mouse' || !open) return;
+    cancelHoverClose();
+    hoverTimer.current = window.setTimeout(() => {
+      hoverTimer.current = 0;
+      const root = rootRef.current;
+      // Engaged means focus in the field or results (not on the icon, which keeps focus
+      // after Escape), or text typed.
+      const active = document.activeElement;
+      const inField = !!active && active !== triggerRef.current && !!root?.contains(active);
+      const engaged = inField || !!inputRef.current?.value;
+      if (!engaged && !root?.matches(':hover')) close(false);
+    }, HOVER_CLOSE_MS);
+  };
+  useEffect(() => () => window.clearTimeout(hoverTimer.current), []);
+
   let status: string;
   if (results.status === 'error') status = 'Search is not available right now. Try again in a moment.';
   else if (results.status === 'loading') status = results.slow ? 'Still searching…' : 'Searching…';
@@ -161,6 +199,8 @@ export function HeaderSearch({ open, onOpenChange }: Props) {
     <div
       className={`masthead-search${open ? ' is-open' : ''}`}
       ref={rootRef}
+      onPointerEnter={onPointerEnter}
+      onPointerLeave={onPointerLeave}
       onKeyDown={(event) => {
         // Escape anywhere in search closes it and returns focus to the magnifying glass.
         if (event.key === 'Escape' && open) {
@@ -170,7 +210,6 @@ export function HeaderSearch({ open, onOpenChange }: Props) {
       }}
     >
       <div className="masthead-search__field" id={fieldId} inert={!open} data-testid="header-search-field">
-        <Icon name="search" size={18} className="masthead-search__glyph" />
         <input
           ref={inputRef}
           className="masthead-search__input"
@@ -218,7 +257,11 @@ export function HeaderSearch({ open, onOpenChange }: Props) {
         aria-label="Search"
         aria-expanded={open}
         aria-controls={fieldId}
-        onClick={openSearch}
+        onClick={() => {
+          // Open: the icon is the end of the field; it searches for what is typed.
+          if (open && term) navigate(allPath);
+          else openSearch();
+        }}
         tabIndex={open ? -1 : 0}
         data-testid="nav-search"
       >

@@ -164,3 +164,61 @@ test.describe('Browsing', () => {
     await expect(page.getByText('This page does not exist.')).toBeVisible();
   });
 });
+
+test.describe('Series size and synopsis on the title page', () => {
+  async function withTitle(page: import('@playwright/test').Page, change: (title: Record<string, unknown>) => void) {
+    await page.route(/\/api\/catalog\/titles\/quiet-hours$/, async (route) => {
+      const response = await route.fetch();
+      const title = await response.json();
+      change(title);
+      await route.fulfill({ response, json: title });
+    });
+    await page.goto('/title/quiet-hours');
+    await expect(page.getByTestId('title-facts')).toBeVisible();
+  }
+
+  test('known episodes show their count; never "0 seasons, 0 episodes"', async ({ page }) => {
+    await page.goto('/title/quiet-hours');
+    await expect(page.getByTestId('title-facts')).toContainText('1 season, 2 episodes');
+    await expect(page.getByTestId('title-availability')).toHaveCount(0);
+  });
+
+  test('a series without an episode list says so instead of zero counts', async ({ page }) => {
+    await withTitle(page, (t) => {
+      t.seasons = [];
+      t.seasonCount = 0;
+      t.episodeCount = 0;
+      t.playableEpisodeCount = 0;
+    });
+    await expect(page.getByTestId('title-facts')).toContainText('Episodes not listed yet');
+    await expect(page.getByTestId('title-facts')).not.toContainText('0 seasons');
+  });
+
+  test('known episodes that cannot be played yet are labelled as such', async ({ page }) => {
+    await withTitle(page, (t) => {
+      for (const s of t.seasons as { episodes: { available: boolean }[] }[]) for (const e of s.episodes) e.available = false;
+    });
+    await expect(page.getByTestId('title-facts')).toContainText('1 season, 2 episodes');
+    await expect(page.getByTestId('title-availability')).toHaveText('No episodes are playable yet.');
+  });
+
+  test('Read More appears only when the synopsis is actually cut off', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await withTitle(page, (t) => {
+      t.synopsis = 'A short synopsis that fits on one line.';
+    });
+    await expect(page.getByTestId('synopsis-toggle')).toHaveCount(0);
+
+    await page.unrouteAll();
+    await page.setViewportSize({ width: 320, height: 700 });
+    await withTitle(page, (t) => {
+      t.synopsis = 'Night after night the archive lights come on by themselves. '.repeat(8);
+    });
+    const toggle = page.getByTestId('synopsis-toggle');
+    await expect(toggle).toHaveText('Read More');
+    await toggle.click();
+    await expect(toggle).toHaveText('Show Less');
+    const clipped = await page.getByTestId('synopsis').evaluate((el) => el.scrollHeight > el.clientHeight + 1);
+    expect(clipped).toBe(false);
+  });
+});

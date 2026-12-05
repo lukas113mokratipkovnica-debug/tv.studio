@@ -298,4 +298,71 @@ test.describe('First-visit intro', () => {
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(overflow).toBe(0);
   });
+
+  test('credits appear in the lower left during the hold and fade with the final reveal', async ({ page }) => {
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await expect(page.getByTestId('intro')).toHaveClass(/intro--ready/);
+    const credits = page.getByTestId('intro-credits');
+    await expect(credits.locator('p')).toHaveText(['Developed by Lucas', 'Special credits to MILF Community']);
+    // Read the timeline at exact moments by seeking every intro animation.
+    const at = (ms: number) =>
+      page.evaluate((t) => {
+        for (const a of document.querySelector('.intro')!.getAnimations({ subtree: true })) {
+          a.pause();
+          a.currentTime = t;
+        }
+        const seen = (el: Element) => {
+          let o = 1;
+          for (let n: Element | null = el; n && !n.classList.contains('intro'); n = n.parentElement) o *= Number(getComputedStyle(n).opacity);
+          return Math.round(o * 100) / 100;
+        };
+        const [one, two] = [...document.querySelectorAll('.intro-credits__line')];
+        return { one: seen(one), two: seen(two) };
+      }, ms);
+    expect(await at(5_600)).toEqual({ one: 0, two: 0 }); // Not before the hold.
+    const early = await at(6_500); // The first line leads...
+    expect(early.one).toBeGreaterThan(0.6);
+    expect(early.two).toBeLessThan(0.05);
+    expect(await at(8_000)).toEqual({ one: 1, two: 1 }); // ...both during the hold...
+    const late = await at(9_500); // ...and they fade with the wordmark.
+    expect(late.one).toBeLessThan(0.1);
+
+    // Lower left, small, clear of Skip; the centre wordmark stays dominant.
+    const box = (await credits.boundingBox())!;
+    const viewport = page.viewportSize()!;
+    expect(box.x).toBeLessThan(viewport.width * 0.2);
+    expect(box.y + box.height).toBeGreaterThan(viewport.height * 0.75);
+    const skip = (await page.getByTestId('intro-skip').boundingBox())!;
+    const overlap = box.x < skip.x + skip.width && skip.x < box.x + box.width && box.y < skip.y + skip.height && skip.y < box.y + box.height;
+    expect(overlap).toBe(false);
+    const sizes = await page.evaluate(() => ({
+      credit: parseFloat(getComputedStyle(document.querySelector('.intro-credits')!).fontSize),
+      studios: parseFloat(getComputedStyle(document.querySelector('.intro-scene__studios')!).fontSize),
+    }));
+    expect(sizes.credit).toBeLessThan(sizes.studios);
+  });
+
+  test('reduced motion shows the credits complete, without movement', async ({ browser }) => {
+    const context = await browser.newContext({ reducedMotion: 'reduce', storageState: { cookies: [], origins: [] } });
+    const page = await context.newPage();
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await expect(page.getByTestId('intro')).toHaveClass(/intro--ready/);
+    await expect(page.getByTestId('intro-credits').locator('p')).toHaveCount(2);
+    const lineAnimations = await page.evaluate(() => document.querySelector('.intro-credits__line')!.getAnimations().length);
+    expect(lineAnimations).toBe(0);
+    await context.close();
+  });
+
+  test('footer slogan sits under the wordmark; the old tagline is gone', async ({ page }) => {
+    await page.goto('/');
+    await page.keyboard.press('Escape');
+    const slogan = page.getByTestId('footer-slogan');
+    await expect(slogan).toHaveText('Press play. Feel the frame.');
+    const mark = (await page.locator('.colophon__mark').boundingBox())!;
+    const box = (await slogan.boundingBox())!;
+    expect(box.y).toBeGreaterThanOrEqual(mark.y + mark.height - 1);
+    await expect(page.getByTestId('footer-copyright')).toHaveText(/^© \d{4} MILF Studios$/);
+    await expect(page.locator('body')).not.toContainText('no account needed');
+    expect(await page.locator('meta[name=description]').getAttribute('content')).not.toContain('no account');
+  });
 });

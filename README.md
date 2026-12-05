@@ -803,8 +803,9 @@ check the time advances.
 
 The first time a browser opens a public page, a 10-second, silent intro plays over the
 requested page: four metal letters, M, I, L and F, are thrown from the viewer's position
-onto dark frosted glass, STUDIOS is revealed underneath, then the glass clears and the
-page unlocks by itself.
+onto dark frosted glass, STUDIOS is revealed underneath, the studio credits (*Developed by
+Lucas*, then *Special credits to MILF Community*) appear in the lower left while the
+wordmark holds, then the glass clears and the page unlocks by itself.
 
 - **Once per browser profile.** The flag `milfStudios.introSeen` is stored in
   localStorage when the intro starts, so a refresh, Skip, Back or a closed tab all count.
@@ -819,19 +820,36 @@ page unlocks by itself.
 - Code: `web/src/lib/intro.ts` (gate, lock, deadline) and `web/src/intro/` (scene).
   Tests: `tests/e2e/intro.spec.ts`. To see it again, clear the site's data in the browser.
 
-## Interface: header, search, and scroll reveal
+## Interface: header, search, signature, and scroll reveal
 
 - **Floating header.** A dark translucent bar inset from the screen edges (and the iPhone
   safe area), with a thin silver edge. It hides after a deliberate scroll down (28 px) and
   returns after 10 px of scrolling up; tiny movements and iOS rubber-banding are ignored.
   It stays visible while search is open or keyboard focus is inside it.
   Code: `web/src/components/Header.tsx`, `web/src/lib/autoHideHeader.ts`.
-- **Search.** Only a magnifying glass at the top right. Tapping it opens the field from
-  that icon towards the left (280 ms) and puts the cursor in it, so the iPhone keyboard
-  opens at once. Results come from the catalog as you type; Arrow keys and Enter choose a
-  result, Escape closes search and returns focus to the icon, and a tap outside closes it.
-  An older response never replaces the results of a newer query.
+- **Search.** Only a magnifying glass at the top right, which never moves. The field
+  lifts out of the header from that icon towards the left (280 ms, a soft shadow and a
+  thin ice-blue edge): its right edge stays put, the icon becomes its right end, and the
+  results panel shares the same right edge. Hovering with a mouse opens it without taking
+  focus (moving between icon, field and results keeps it open; leaving closes it unless
+  you typed or clicked into it). Clicking or tapping opens it and puts the cursor in it,
+  so the iPhone keyboard opens at once. Results come from the catalog as you type; Arrow
+  keys and Enter choose a result, Escape closes search and returns focus to the icon, and
+  a tap outside closes it. On phones the wordmark and Films/Series step aside while it is
+  open. An older response never replaces the results of a newer query.
   Code: `web/src/components/HeaderSearch.tsx`.
+- **Studio signature.** Now and then, during ordinary browsing, the two studio credits
+  type themselves into a small fixed signature in the lower left: first after 60-90
+  seconds, then every 5-8 minutes (a new random delay each time), held for two minutes
+  and faded out. Only time spent viewing public pages counts: it pauses and hides during
+  playback, fullscreen, the intro, the private panels, dialogs, an open search or a
+  hidden tab. It never blocks taps, keeps clear of the phone action bar and steps aside
+  when the footer credits are on screen. Screen readers use the footer copy; reduced
+  motion shows the lines without typing. Code: `web/src/lib/signature.ts`,
+  `web/src/components/StudioSignature.tsx`.
+- **Footer.** The wordmark with the slogan *Press play. Feel the frame.* beneath it, the
+  links, *Developed by Lucas*, the copyright on its own line, and *Special credits to
+  MILF Community* as the very last line.
 - **Scroll reveal.** Shelves below the opening view wait slightly soft and a few pixels
   low, then settle as they cross a band about 2 cm (64-80 px) above the bottom of the
   screen. One shared IntersectionObserver, no scroll listeners. The hero, direct links,
@@ -983,7 +1001,7 @@ Commands: `milf-studios-api artwork-refresh [--title <id>] [--force]` and
 | `npm run build` | Build the API and the production website (`dist/`) |
 | `npm test` | C++ unit tests, then Playwright functional tests on an isolated database |
 | `npm run load-test` | Load test (see `TEST-REPORT.md`) |
-| `npm run screenshot` | Save screenshots of the running site |
+| `npm run screenshot` | Save screenshots of the running site to `test-results/screenshots/` (as a returning visitor, so the intro never covers them; `SCREENSHOT_URL=http://127.0.0.1:8080` for a production build) |
 | `npm run access:owner` | Set or rotate the owner password (hidden input; ends owner sessions) |
 | `npm run access:moderator` | Set or rotate the shared moderator password (ends moderator sessions) |
 | `npm run access:status` | Show which roles are set up and how many sessions are open |

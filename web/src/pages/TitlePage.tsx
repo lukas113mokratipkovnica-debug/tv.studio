@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { Link, useParams } from 'react-router';
 
 import { api, ApiError, watchPath, type Episode, type FilmCredits, type TitleDetail } from '../api';
@@ -6,7 +6,7 @@ import { Artwork } from '../components/Artwork';
 import { Icon } from '../components/Icon';
 import { POSTER_SIZES } from '../components/PosterCard';
 import { EmptyState, ErrorState, Loading } from '../components/Status';
-import { formatRuntime } from '../lib/format';
+import { formatRuntime, seriesExtent } from '../lib/format';
 import { detailTarget } from '../lib/playTarget';
 import { prefetchPlayback, prefetchWatchChunk } from '../lib/prefetch';
 import { getProgress, isFinished, latestEpisode, subscribeProgress } from '../lib/progress';
@@ -72,14 +72,40 @@ function EpisodeCard({ titleId, episode, isTarget }: { titleId: string; episode:
   );
 }
 
+/**
+ * The synopsis is clamped to four lines; "Read More" appears only when the clamp actually
+ * hides text at the current width and font size (measured, not guessed from length).
+ */
 function Synopsis({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
-  const long = text.length > 220;
+  const [truncated, setTruncated] = useState(false);
+  const ref = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => {
+    const node = ref.current;
+    if (!node || open) return;
+    const measure = () => setTruncated(node.scrollHeight > node.clientHeight + 1);
+    measure();
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
+    observer?.observe(node);
+    // Web fonts can change line breaks after the first measurement.
+    void document.fonts?.ready.then(measure);
+    return () => observer?.disconnect();
+  }, [text, open]);
+  const textId = useId();
   return (
     <div className="synopsis">
-      <p className={`synopsis__text${long && !open ? ' is-clamped' : ''}`}>{text}</p>
-      {long && (
-        <button type="button" className="link-button" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+      <p ref={ref} id={textId} className={`synopsis__text${open ? '' : ' is-clamped'}`} data-testid="synopsis">
+        {text}
+      </p>
+      {(truncated || open) && (
+        <button
+          type="button"
+          className="link-button"
+          onClick={() => setOpen((o) => !o)}
+          aria-expanded={open}
+          aria-controls={textId}
+          data-testid="synopsis-toggle"
+        >
           {open ? 'Show Less' : 'Read More'}
         </button>
       )}
@@ -171,14 +197,22 @@ export default function TitlePage() {
   if (!title) return null;
 
   const target = detailTarget(title);
+  // Series size from the episode list on this page (the Owner preview includes drafts),
+  // falling back to the summary counts.
+  const listed = title.seasons ?? [];
+  const listedEpisodes = listed.flatMap((s) => s.episodes);
+  const series =
+    title.kind === 'series'
+      ? listed.length > 0
+        ? seriesExtent(listed.length, listedEpisodes.length, listedEpisodes.filter((e) => e.available).length)
+        : seriesExtent(title.seasonCount ?? 0, title.episodeCount ?? 0, title.playableEpisodeCount)
+      : null;
   const facts = [
     title.kind === 'movie' ? 'Film' : 'Series',
     String(title.year),
-    title.kind === 'movie'
-      ? formatRuntime(title.runtimeMinutes ?? 0)
-      : `${title.seasonCount === 1 ? '1 season' : `${title.seasonCount} seasons`}, ${title.episodeCount ?? 0} episodes`,
+    series ? series.extent : formatRuntime(title.runtimeMinutes ?? 0),
     title.maturityRating,
-  ];
+  ].filter(Boolean);
   const warm = () => {
     if (target.kind === 'unavailable') return;
     prefetchWatchChunk();
@@ -218,8 +252,15 @@ export default function TitlePage() {
         <div className="title-page__info">
           <p className="kicker">{title.kind === 'movie' ? 'Film' : 'Series'}</p>
           <h1 className="title-page__name">{title.name}</h1>
-          <p className="title-page__facts">{facts.join(' · ')}</p>
-          <div className="title-actions" data-testid="title-actions">
+          <p className="title-page__facts" data-testid="title-facts">
+            {facts.join(' · ')}
+          </p>
+          {series?.note && (
+            <p className="title-page__availability" data-testid="title-availability">
+              {series.note}
+            </p>
+          )}
+          <div className="title-actions" data-testid="title-actions" data-bottom-dock>
             {target.kind === 'unavailable' ? (
               <button type="button" className="button button--large" disabled data-testid="play-button">
                 {target.label}

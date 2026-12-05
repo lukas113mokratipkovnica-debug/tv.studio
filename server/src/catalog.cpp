@@ -104,7 +104,10 @@ constexpr const char* kSummaryColumns =
     "t.id, t.kind, t.name, t.synopsis, t.year, t.maturity_rating, t.runtime_seconds, t.featured,"
     " (SELECT COUNT(DISTINCT season_number) FROM episodes e WHERE e.title_id = t.id AND e.status = 'published'),"
     " (SELECT COUNT(*) FROM episodes e WHERE e.title_id = t.id AND e.status = 'published'),"
-    " t.status, t.poster_mode, t.poster_url, t.backdrop_mode, t.backdrop_url, t.artwork_version, t.published_at, t.backdrop_focus";
+    " t.status, t.poster_mode, t.poster_url, t.backdrop_mode, t.backdrop_url, t.artwork_version, t.published_at, t.backdrop_focus,"
+    // Published episodes that have something to play (18).
+    " (SELECT COUNT(*) FROM episodes e WHERE e.title_id = t.id AND e.status = 'published'"
+    "   AND EXISTS (SELECT 1 FROM media_sources m WHERE m.episode_id = e.id))";
 
 // A title can be played: a movie has a source; a series has a published episode with one.
 constexpr const char* kPlayable =
@@ -134,8 +137,12 @@ json summary_from_row(Database& db, const Statement& q) {
     j["runtimeMinutes"] = q.is_null(6) ? 0 : (q.int64(6) + 59) / 60;
     j["runtimeSeconds"] = q.is_null(6) ? 0 : q.int64(6);
   } else {
+    // Counts describe the episode list we hold (metadata); playableEpisodeCount says how
+    // many of those can be watched. episodeCount 0 means the list is not known yet, which
+    // the site shows differently from "known episodes, none playable".
     j["seasonCount"] = q.int64(8);
     j["episodeCount"] = q.int64(9);
+    j["playableEpisodeCount"] = q.int64(18);
   }
   return j;
 }

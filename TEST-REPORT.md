@@ -5,6 +5,69 @@ the Claude Code cloud workspace (Linux, Chromium 1.63 build) against **isolated 
 instances**: a temporary database and media folder under `var/test/`, and random owner and
 moderator passwords that exist only in the test process's memory.
 
+## Search, studio credits, signature and UI cleanup (2026-12-05)
+
+**Environment:** Claude Code cloud workspace. Production build (`npm run build`, API serving
+`dist/` with `WEB_ROOT`) on the development database, Playwright **Chromium** headless.
+The automated suite ran on its isolated test instance (`npm test`: 48 C++ tests and 116
+Playwright tests passed, 2 skipped as before). **Mobile WebKit could not run**: the WebKit
+browser is not installed in this workspace and browser downloads are not allowed here, so
+"mobile" below means Chromium with iPhone 13 / iPhone SE emulation (size, touch, user
+agent), not Safari and not a physical iPhone.
+
+### Search geometry (measured before and after opening, CSS px)
+| Width | Magnifier before → after | Field right edge | Field left edge: closed → open | Results panel right edge | Horizontal scroll |
+|---|---|---|---|---|---|
+| 1440 | 1369–1413 → 1369–1413 | 1413 | 1369 → 973 | 1413 | none |
+| 390 | 331–375 → 331–375 | 375 | 331 → 15 | 375 | none |
+| 320 | 261–305 → 261–305 | 305 | 261 → 15 | 305 | none |
+
+Sampled every 50 ms during the reveal: the icon and the right edge never moved while the
+clip's left inset shrank. Hover (mouse) opens without focus and closes on leave; click and
+tap open and focus the input in one gesture; pointer travel icon → field → results keeps it
+open; typing and arrow keys keep it open; Escape returns focus to the icon; an outside tap
+closes it; the header stays visible. Slow responses: a 1.5 s stale response never replaces
+a newer query, and a 3.2 s response shows "Still searching…" first.
+
+**Bug found by the new rapid-toggle test and fixed:** after Escape (focus back on the icon)
+a hover-opened field never closed, because focus on the icon counted as "engaged". Only
+focus inside the field or results counts now.
+
+### Studio credits
+- Footer: wordmark, *Press play. Feel the frame.* beneath it, *Developed by Lucas*, the
+  copyright on its own line, *Special credits to MILF Community* last. The old tagline is
+  gone from the page and from both meta descriptions in `web/index.html`.
+- Intro: credits appear lower left during the 5.80–8.40 s hold (first line from 5.9 s,
+  second from 6.65 s), fade with the scene from 8.4 s; the page unlocks at 10 s as before.
+  Seeking the real animations: 5.6 s both 0, 6.5 s first > 0.6 and second 0, 8.0 s both 1,
+  9.5 s < 0.1. They never overlap Skip at 390 or 1440 px. Reduced motion: no animation.
+- Signature (fake clock, `Math.random` pinned): 75 s wait, typing, 120 s hold (within one
+  500 ms tick), 400 ms fade, next wait 6.5 min; paused by a hidden tab (20 min passed, clock
+  unchanged, no burst on return), search, the Private Access dialog, `/watch` and private
+  panels; one element after repeated client navigation, with time carried across routes;
+  hidden at once when playback starts; steps aside for the footer credits; at 320 px it fits
+  and sits above the title page action dock; taps pass through it.
+
+### UI cleanup
+- Title page "0 seasons, 0 episodes": the counts come from published episode rows; a series
+  drafted from TMDB (Breaking Bad) has none. The page now says *Episodes not listed yet*
+  for a missing episode list and *No episodes are playable yet.* (or "N of M can be played
+  now") when episodes exist without media; the API adds `playableEpisodeCount`; poster
+  cards no longer say "0 seasons".
+- *Read More* appears only when the four-line clamp actually hides text (measured with
+  `scrollHeight`, re-measured on resize and after web fonts load). Before, it appeared for
+  any synopsis over 220 characters, including at 1440 px where nothing was cut.
+- Browse: the *Type* label sat inside the pill and 6 px off the other labels; it is now
+  above the control and aligned. The search placeholder was cut off at 390 px and said
+  "movies, shows"; it now reads *Search films and series*.
+- Search results panel is opaque (page text showed through it).
+- `npm run screenshot` captured the first-visit intro over every page and blank lazy
+  posters below the fold; it now uses returning-visitor state and scrolls before capture.
+- Checked and working, no changes needed: `npm run typecheck`, `build`, `build:api`,
+  `build:web`, `preview`, `migrate`, `access:status`, `test`. No console errors or
+  warnings, no horizontal overflow and no element outside the viewport on 9 public pages
+  at 320, 390 and 1440 px.
+
 ## Big Buck Bunny: first verified, publicly playable film (2026-12-05)
 
 **Environment:** Claude Code cloud workspace (Linux). The development database

@@ -183,6 +183,76 @@ test.describe('Header search', () => {
     await expect(page.getByTestId('header-search-result')).toContainText('Paper Lanterns', { timeout: 6000 });
   });
 
+  test('hover opens without focus; icon, field and results keep it open; leaving closes it', async ({ page }) => {
+    await page.goto('/');
+    const trigger = page.getByTestId('nav-search');
+    const icon = (await trigger.boundingBox())!;
+    await trigger.hover();
+    await expect(page.locator('.masthead-search.is-open')).toHaveCount(1);
+    // Hover never steals focus.
+    await expect(page.getByTestId('header-search-input')).not.toBeFocused();
+    await page.waitForTimeout(400);
+    const field = (await page.getByTestId('header-search-field').boundingBox())!;
+    expect(Math.abs(field.x + field.width - (icon.x + icon.width))).toBeLessThanOrEqual(1);
+    // The icon did not move and sits at the right end of the open field.
+    const iconOpen = (await trigger.boundingBox())!;
+    expect(iconOpen).toEqual(icon);
+    expect(iconOpen.x).toBeGreaterThan(field.x + field.width - 50);
+    // Move across the field: still open.
+    await page.mouse.move(field.x + 30, field.y + field.height / 2, { steps: 6 });
+    await page.waitForTimeout(500);
+    await expect(page.locator('.masthead-search.is-open')).toHaveCount(1);
+    // Leave: it closes, and the page never scrolled sideways.
+    await page.mouse.move(400, 600, { steps: 4 });
+    await expect(page.locator('.masthead-search.is-open')).toHaveCount(0);
+    await noHorizontalScroll(page);
+
+    // Click into it, type, and move down into the results: stays open.
+    await trigger.hover();
+    await page.getByTestId('header-search-input').click();
+    await page.keyboard.type('glass');
+    const result = page.getByTestId('header-search-result').first();
+    await expect(result).toBeVisible();
+    const panel = (await page.getByTestId('header-search-panel').boundingBox())!;
+    // The results share the field's fixed right edge.
+    expect(Math.abs(panel.x + panel.width - (icon.x + icon.width))).toBeLessThanOrEqual(1);
+    const r = (await result.boundingBox())!;
+    await page.mouse.move(r.x + r.width / 2, r.y + r.height / 2, { steps: 8 });
+    await page.waitForTimeout(500);
+    await expect(page.locator('.masthead-search.is-open')).toHaveCount(1);
+    await page.mouse.move(300, 700, { steps: 4 });
+    await page.waitForTimeout(500);
+    // Typed and focused: leaving with the pointer does not close it; Escape does.
+    await expect(page.locator('.masthead-search.is-open')).toHaveCount(1);
+    await page.keyboard.press('ArrowDown');
+    await expect(page.locator('.masthead-search.is-open')).toHaveCount(1);
+    await page.keyboard.press('Escape');
+    await expect(trigger).toBeFocused();
+    // The header stayed visible throughout.
+    await expect(page.getByTestId('masthead')).not.toHaveAttribute('data-hidden', /.*/);
+  });
+
+  test('rapid open and close leaves one consistent state and no stuck focus', async ({ page }) => {
+    await page.goto('/');
+    const trigger = page.getByTestId('nav-search');
+    for (let i = 0; i < 6; i++) {
+      await trigger.click();
+      await page.keyboard.press('Escape');
+    }
+    await expect(page.locator('.masthead-search.is-open')).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    await expect(page.getByTestId('header-search-field')).toHaveAttribute('inert', '');
+    for (let i = 0; i < 5; i++) {
+      await trigger.hover();
+      await page.mouse.move(400, 600);
+    }
+    await page.waitForTimeout(600);
+    await expect(page.locator('.masthead-search.is-open')).toHaveCount(0);
+    await trigger.click();
+    await expect(page.getByTestId('header-search-input')).toBeFocused();
+    await noHorizontalScroll(page);
+  });
+
   test('the hidden F still opens Private Access after search closes', async ({ page }) => {
     await page.goto('/');
     await page.getByTestId('nav-search').click();
