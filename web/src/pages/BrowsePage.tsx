@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 
 import { api } from '../api';
+import { Icon } from '../components/Icon';
 import { PosterCard } from '../components/PosterCard';
 import { EmptyState, ErrorState, Loading } from '../components/Status';
 import { pluralize } from '../lib/format';
@@ -13,7 +14,7 @@ const TYPES = [
   { value: 'series', label: 'TV Shows' },
 ] as const;
 
-export default function BrowsePage() {
+export default function BrowsePage({ mode = 'browse' }: { mode?: 'browse' | 'search' }) {
   const [params, setParams] = useSearchParams();
   const q = params.get('q') ?? '';
   const type = params.get('type') ?? '';
@@ -25,7 +26,12 @@ export default function BrowsePage() {
   const genreId = useId();
   const sortId = useId();
 
-  useDocumentTitle(type === 'movie' ? 'Movies' : type === 'series' ? 'TV Shows' : 'Search');
+  useDocumentTitle(mode === 'search' ? 'Search' : type === 'movie' ? 'Movies' : type === 'series' ? 'TV Shows' : 'Browse');
+
+  // The search page puts the cursor in the box on desktop (not on touch, where it would open the keyboard).
+  useEffect(() => {
+    if (mode === 'search' && window.matchMedia('(pointer: fine)').matches) inputRef.current?.focus();
+  }, [mode]);
 
   const genres = useAsync(() => api.genres(), []);
   const results = useAsync(() => api.titles({ q, type, genre, sort, limit: 100 }), [q, type, genre, sort]);
@@ -50,10 +56,10 @@ export default function BrowsePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [draft]);
 
-  const heading = type === 'movie' ? 'Movies' : type === 'series' ? 'TV Shows' : 'Browse and search';
+  const heading = mode === 'search' ? (q ? `Results for “${q}”` : 'Search') : type === 'movie' ? 'Movies' : type === 'series' ? 'TV Shows' : 'All titles';
 
   return (
-    <div className="page browse">
+    <div className={`page browse browse--${mode}`}>
       <h1 className="page__title">{heading}</h1>
       <form
         className="filters"
@@ -65,18 +71,19 @@ export default function BrowsePage() {
         }}
       >
         <div className="field field--search">
-          <label htmlFor={searchId} className="field__label">
+          <label htmlFor={searchId} className="visually-hidden">
             Search
           </label>
+          <Icon name="search" size={20} className="field__icon" />
           <input
             ref={inputRef}
             id={searchId}
-            className="input"
+            className="input input--search-large"
             type="search"
             inputMode="search"
             enterKeyHint="search"
             autoComplete="off"
-            placeholder="Titles, genres, or episodes"
+            placeholder="Search movies, shows, genres, or episodes"
             value={draft}
             maxLength={100}
             onChange={(event) => setDraft(event.target.value)}

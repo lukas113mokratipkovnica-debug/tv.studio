@@ -4,16 +4,19 @@ import { createBrowserRouter, RouterProvider } from 'react-router';
 
 import { Layout } from './components/Layout';
 import { Loading } from './components/Status';
-import BrowsePage from './pages/BrowsePage';
 import HomePage from './pages/HomePage';
-import NotFoundPage from './pages/NotFoundPage';
-import TitlePage from './pages/TitlePage';
 import './styles.css';
 
-// The player (with its on-demand hls.js chunk) and the admin dashboard are split into
+// The player (with its on-demand hls.js chunk) and the private panels are split into
 // separate bundles and only downloaded when needed.
+// Pages other than home are separate chunks too, which keeps the first load small.
+const BrowsePage = lazy(() => import('./pages/BrowsePage'));
+const TitlePage = lazy(() => import('./pages/TitlePage'));
+const NotFoundPage = lazy(() => import('./pages/NotFoundPage'));
 const WatchPage = lazy(() => import('./pages/WatchPage'));
-const AdminApp = lazy(() => import('./admin/AdminApp'));
+const OwnerApp = lazy(() => import('./private/OwnerApp'));
+const ModeratorApp = lazy(() => import('./private/ModeratorApp'));
+const AccessEntry = lazy(() => import('./private/AccessEntry'));
 
 const deferred = (node: ReactNode) => <Suspense fallback={<Loading />}>{node}</Suspense>;
 
@@ -22,13 +25,20 @@ const router = createBrowserRouter([
     element: <Layout />,
     children: [
       { path: '/', element: <HomePage /> },
-      { path: '/browse', element: <BrowsePage /> },
-      { path: '/title/:titleId', element: <TitlePage /> },
-      { path: '/watch/:titleId', element: deferred(<WatchPage />) },
-      { path: '/admin', element: deferred(<AdminApp />) },
-      { path: '*', element: <NotFoundPage /> },
+      { path: '/browse', element: deferred(<BrowsePage />) },
+      { path: '/search', element: deferred(<BrowsePage mode="search" />) },
+      { path: '/title/:titleId', element: deferred(<TitlePage />) },
+      { path: '*', element: deferred(<NotFoundPage />) },
     ],
   },
+  {
+    // Video first: no site navigation around the player.
+    element: <Layout chrome="minimal" />,
+    children: [{ path: '/watch/:titleId', element: deferred(<WatchPage />) }],
+  },
+  { path: '/owner', element: deferred(<OwnerApp />) },
+  { path: '/moderator', element: deferred(<ModeratorApp />) },
+  { path: '/admin', element: deferred(<AccessEntry />) },
 ]);
 
 const root = document.getElementById('root');

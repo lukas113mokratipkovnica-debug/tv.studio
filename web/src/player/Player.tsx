@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type PointerEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
 import type Hls from 'hls.js';
 
-import type { PlaybackInfo } from '../api';
+import { episodeCode, watchPath, type MediaSource, type PlaybackInfo } from '../api';
+import { Icon } from '../components/Icon';
 import { formatClock } from '../lib/format';
 import { resumePosition, saveProgress } from '../lib/progress';
 import { HEARTBEAT_INTERVAL_MS, PlaybackReporter } from './analytics';
@@ -14,23 +15,64 @@ type Status = 'loading' | 'playing' | 'paused' | 'needs-gesture' | 'ended' | 'er
 const UP_NEXT_SECONDS = 10;
 const SHOW_NEXT_BEFORE_END_SECONDS = 20;
 const SAVE_EVERY_MS = 5_000;
+/** Playback that should be moving but has not advanced for this long is reported as stalled. */
+export const DEFAULT_STALL_MS = 20_000;
+const CAPTION_PREF_KEY = 'milf-studios:captions';
 
-const MEDIA_ERRORS: Record<number, { code: string; message: string }> = {
-  1: { code: 'media_aborted', message: 'Playback was interrupted.' },
-  2: { code: 'media_network', message: 'A network problem stopped the video.' },
+interface PlayerError {
+  code: string;
+  message: string;
+}
+
+// The browser reports MEDIA_ERR_SRC_NOT_SUPPORTED (4) both for unsupported formats and for
+// sources that could not be fetched at all (404, DNS, blocked), so the message must not
+// blame the format.
+const MEDIA_ERRORS: Record<number, PlayerError> = {
+  1: { code: 'media_aborted', message: 'Loading the video was interrupted.' },
+  2: { code: 'media_network', message: 'The connection dropped while the video was loading.' },
   3: { code: 'media_decode', message: 'This video could not be decoded on this device.' },
-  4: { code: 'media_unsupported', message: 'This video format is not supported by your browser.' },
+  4: { code: 'media_source', message: 'The video source could not be loaded. It may be offline or unavailable right now.' },
 };
 
-export function episodeLabel(info: PlaybackInfo): string | undefined {
-  return info.episode ? `S${info.episode.season}:E${info.episode.episode} ${info.episode.name}` : undefined;
+const HLS_ERRORS: Record<string, string> = {
+  networkError: 'The video stream could not be reached.',
+  mediaError: 'The video stream could not be decoded.',
+  muxError: 'The video stream is in an unexpected format.',
+};
+
+export function episodeLabel(info: Pick<PlaybackInfo, 'episode'>): string | undefined {
+  return info.episode ? `${episodeCode(info.episode)} ${info.episode.name}` : undefined;
 }
 
-function watchPath(titleId: string, episodeId?: string) {
-  return episodeId ? `/watch/${titleId}?episode=${encodeURIComponent(episodeId)}` : `/watch/${titleId}`;
+function sourceName(source: MediaSource, index: number): string {
+  return `Source ${index + 1}${source.label ? ` · ${source.label}` : ''} (${source.type === 'hls' ? 'HLS' : 'MP4'})`;
 }
 
-export function Player({ info, engineOverride }: { info: PlaybackInfo; engineOverride: EngineOverride }) {
+function readCaptionPreference(): string | null {
+  try {
+    return window.localStorage.getItem(CAPTION_PREF_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeCaptionPreference(value: string): void {
+  try {
+    window.localStorage.setItem(CAPTION_PREF_KEY, value);
+  } catch {
+    // Preference only.
+  }
+}
+
+export function Player({
+  info,
+  engineOverride,
+  stallMs = DEFAULT_STALL_MS,
+}: {
+  info: PlaybackInfo;
+  engineOverride: EngineOverride;
+  stallMs?: number;
+}) {
   const navigate = useNavigate();
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -40,24 +82,45 @@ export function Player({ info, engineOverride }: { info: PlaybackInfo; engineOve
   const heartbeatRef = useRef<number | undefined>(undefined);
   const lastSaveRef = useRef(0);
   const positionRef = useRef(0);
+  const failedSourcesRef = useRef(new Set<number>());
 
+  // Sources in play order. ?engine=mp4 (testing) puts MP4 first.
+  const sources = useMemo(() => {
+    const list = [...info.sources];
+    if (engineOverride === 'mp4') list.sort((a, b) => Number(b.type === 'mp4') - Number(a.type === 'mp4'));
+    return list;
+  }, [info.sources, engineOverride]);
+
+  const [sourceIndex, setSourceIndex] = useState(0);
   const [attempt, setAttempt] = useState(0);
   const [status, setStatus] = useState<Status>('loading');
   const [buffering, setBuffering] = useState(true);
   const [engine, setEngine] = useState<Engine | null>(null);
-  const [error, setError] = useState<{ code: string; message: string } | null>(null);
+  const [error, setError] = useState<PlayerError | null>(null);
+  const [notice, setNotice] = useState('');
   const [resumedAt, setResumedAt] = useState(0);
-  const [nearEnd, setNearEnd] = useState(false);
+  const [time, setTime] = useState(0);
+  const [duration, setDuration] = useState(info.durationSeconds);
+  const [bufferedEnd, setBufferedEnd] = useState(0);
+  const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(1);
   const [countdown, setCountdown] = useState<number | null>(null);
-  const [captionsOn, setCaptionsOn] = useState(true);
+  const [captionIndex, setCaptionIndex] = useState<number>(() => {
+    const pref = readCaptionPreference();
+    if (pref === 'off') return -1;
+    const byPref = pref ? info.captions.findIndex((c) => c.language === pref) : -1;
+    if (byPref >= 0) return byPref;
+    return info.captions.findIndex((c) => c.default);
+  });
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [idle, setIdle] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [menu, setMenu] = useState<'captions' | 'source' | null>(null);
 
   const titleId = info.titleId;
   const episodeId = info.episode?.id;
   const next = info.nextEpisode;
-  const hlsSource = info.sources.find((s) => s.type === 'hls');
-  const mp4Source = info.sources.find((s) => s.type === 'mp4');
+  const previous = info.previousEpisode;
+  const source = sources[sourceIndex];
 
   const persist = useCallback(
     (force = false) => {
@@ -66,7 +129,7 @@ export function Player({ info, engineOverride }: { info: PlaybackInfo; engineOve
       const now = Date.now();
       if (!force && now - lastSaveRef.current < SAVE_EVERY_MS) return;
       lastSaveRef.current = now;
-      const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : info.durationSeconds;
+      const d = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : info.durationSeconds;
       saveProgress({
         titleId,
         episodeId,
@@ -75,7 +138,7 @@ export function Player({ info, engineOverride }: { info: PlaybackInfo; engineOve
         episodeLabel: episodeLabel(info),
         backdrop: info.backdrop,
         position: video.currentTime,
-        duration,
+        duration: d,
       });
     },
     [info, titleId, episodeId],
@@ -86,16 +149,31 @@ export function Player({ info, engineOverride }: { info: PlaybackInfo; engineOve
     heartbeatRef.current = undefined;
   };
 
-  const fail = useCallback((code: string, message: string) => {
-    const video = videoRef.current;
-    if (video) positionRef.current = video.currentTime || positionRef.current;
-    stopHeartbeat();
-    setError({ code, message });
-    setStatus('error');
-    reporterRef.current?.send('error', { errorCode: code, errorMessage: message });
-  }, []);
+  const fail = useCallback(
+    (err: PlayerError) => {
+      const video = videoRef.current;
+      if (video && video.currentTime > 0) positionRef.current = video.currentTime;
+      stopHeartbeat();
+      reporterRef.current?.send('error', { errorCode: err.code, errorMessage: err.message });
+      failedSourcesRef.current.add(sourceIndex);
+      // Before anything has played, quietly move on to the next source the owner assigned.
+      const fallback = sources.findIndex((_, i) => i > sourceIndex && !failedSourcesRef.current.has(i));
+      if (!startedRef.current && fallback >= 0) {
+        setNotice(`Source ${sourceIndex + 1} did not load, so we switched to Source ${fallback + 1}.`);
+        setSourceIndex(fallback);
+        return;
+      }
+      // Stop the engine so it cannot resume behind the error message; Try Again re-attaches.
+      hlsRef.current?.stopLoad();
+      video?.pause();
+      setError(err);
+      setStatus('error');
+      setBuffering(false);
+    },
+    [sourceIndex, sources],
+  );
 
-  // Attach the media source. Runs again (with a fresh playback session) on Try Again.
+  // Attach the current source. Runs again on Try Again and when the source changes.
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
@@ -106,61 +184,62 @@ export function Player({ info, engineOverride }: { info: PlaybackInfo; engineOve
     setStatus('loading');
     setBuffering(true);
     setError(null);
-    const startAt = attempt === 0 ? resumePosition(titleId, episodeId) : positionRef.current;
+    const fromProgress = positionRef.current === 0;
+    const startAt = fromProgress ? resumePosition(titleId, episodeId) : positionRef.current;
 
     const onLoadedMetadata = () => {
       if (startAt > 0 && startAt < video.duration - 1) {
         video.currentTime = startAt;
-        if (attempt === 0) setResumedAt(startAt);
+        if (fromProgress && attempt === 0) setResumedAt(startAt);
       }
       video.play().catch((err: unknown) => {
         if (cancelled) return;
-        if (err instanceof DOMException && err.name === 'NotAllowedError') setStatus('needs-gesture');
+        if (err instanceof DOMException && err.name === 'NotAllowedError') {
+          setStatus('needs-gesture');
+          setBuffering(false);
+        }
       });
     };
     video.addEventListener('loadedmetadata', onLoadedMetadata);
 
     const attach = async () => {
-      const nativeHls = video.canPlayType('application/vnd.apple.mpegurl') !== '';
-      if (engineOverride === 'mp4' || !hlsSource) {
-        if (!mp4Source) return fail('no_source', 'This title has no playable video yet.');
+      if (!source) return fail({ code: 'no_source', message: 'This title has no playable video yet.' });
+      if (source.type === 'mp4') {
         setEngine('mp4');
-        video.src = mp4Source.url;
+        video.src = source.url;
         return;
       }
+      const nativeHls = video.canPlayType('application/vnd.apple.mpegurl') !== '';
       if (engineOverride !== 'hls.js' && nativeHls) {
         setEngine('native-hls');
-        video.src = hlsSource.url;
+        video.src = source.url;
         return;
       }
       let HlsClass: typeof Hls;
       try {
         HlsClass = (await import('hls.js/light')).default;
       } catch {
-        if (cancelled) return;
-        if (mp4Source) {
-          setEngine('mp4');
-          video.src = mp4Source.url;
-          return;
-        }
-        return fail('player_load_failed', 'The video player could not be loaded.');
+        if (!cancelled) fail({ code: 'player_load_failed', message: 'The video player could not be loaded. Check your connection.' });
+        return;
       }
       if (cancelled) return;
       if (!HlsClass.isSupported()) {
-        if (mp4Source) {
-          setEngine('mp4');
-          video.src = mp4Source.url;
-          return;
-        }
-        return fail('hls_unsupported', 'This browser cannot play streaming video.');
+        return fail({ code: 'hls_unsupported', message: 'This browser cannot play streaming video.' });
       }
       const hls = new HlsClass({ enableWorker: true, capLevelToPlayerSize: true });
       hlsRef.current = hls;
+      let recoveredMedia = false;
       hls.on(HlsClass.Events.ERROR, (_event, data) => {
-        if (data.fatal) fail(`hls_${data.type}`, 'The video stream stopped unexpectedly.');
+        if (!data.fatal || cancelled) return;
+        if (data.type === HlsClass.ErrorTypes.MEDIA_ERROR && !recoveredMedia) {
+          recoveredMedia = true;
+          hls.recoverMediaError();
+          return;
+        }
+        fail({ code: `hls_${data.type}`, message: HLS_ERRORS[data.type] ?? 'The video stream stopped unexpectedly.' });
       });
       setEngine('hls.js');
-      hls.loadSource(hlsSource.url);
+      hls.loadSource(source.url);
       hls.attachMedia(video);
     };
     void attach();
@@ -169,9 +248,8 @@ export function Player({ info, engineOverride }: { info: PlaybackInfo; engineOve
       cancelled = true;
       video.removeEventListener('loadedmetadata', onLoadedMetadata);
       stopHeartbeat();
-      if (startedRef.current && !video.paused && !video.ended) {
-        reporter.send('pause', {}, true);
-      }
+      if (startedRef.current && !video.paused && !video.ended) reporter.send('pause', {}, true);
+      if (video.currentTime > 0) positionRef.current = video.currentTime;
       hlsRef.current?.destroy();
       hlsRef.current = null;
       video.pause();
@@ -179,9 +257,9 @@ export function Player({ info, engineOverride }: { info: PlaybackInfo; engineOve
       video.load();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [attempt, titleId, episodeId, engineOverride]);
+  }, [attempt, sourceIndex, titleId, episodeId, engineOverride]);
 
-  // Media element events: analytics, progress, and UI state.
+  // Media element events: analytics, progress and UI state.
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
@@ -205,7 +283,7 @@ export function Player({ info, engineOverride }: { info: PlaybackInfo; engineOve
     };
     const onPause = () => {
       if (video.ended) return;
-      setStatus((s) => (s === 'error' ? s : 'paused'));
+      setStatus((s) => (s === 'error' || s === 'loading' ? s : 'paused'));
       stopHeartbeat();
       if (startedRef.current) reporterRef.current?.send('pause');
       persist(true);
@@ -222,7 +300,7 @@ export function Player({ info, engineOverride }: { info: PlaybackInfo; engineOve
           episodeId: next.id,
           kind: info.kind,
           titleName: info.titleName,
-          episodeLabel: `S${next.season}:E${next.episode} ${next.name}`,
+          episodeLabel: `${episodeCode(next)} ${next.name}`,
           backdrop: info.backdrop,
           position: 0,
           duration: Math.max(1, info.durationSeconds),
@@ -231,10 +309,20 @@ export function Player({ info, engineOverride }: { info: PlaybackInfo; engineOve
       }
     };
     const onTimeUpdate = () => {
-      positionRef.current = video.currentTime;
+      if (video.currentTime > 0) positionRef.current = video.currentTime;
+      setTime(video.currentTime);
       persist(false);
-      const duration = video.duration;
-      setNearEnd(!!next && Number.isFinite(duration) && duration - video.currentTime <= SHOW_NEXT_BEFORE_END_SECONDS);
+    };
+    const onDuration = () => {
+      if (Number.isFinite(video.duration) && video.duration > 0) setDuration(video.duration);
+    };
+    const onProgress = () => {
+      const b = video.buffered;
+      setBufferedEnd(b.length ? b.end(b.length - 1) : 0);
+    };
+    const onVolume = () => {
+      setMuted(video.muted);
+      setVolume(video.volume);
     };
     const onWaiting = () => setBuffering(true);
     const onCanPlay = () => setBuffering(false);
@@ -242,8 +330,7 @@ export function Player({ info, engineOverride }: { info: PlaybackInfo; engineOve
       if (hlsRef.current) return; // hls.js reports its own errors.
       const mediaError = video.error;
       if (!mediaError || !video.getAttribute('src')) return;
-      const known = MEDIA_ERRORS[mediaError.code] ?? { code: 'media_unknown', message: 'The video could not be played.' };
-      fail(known.code, known.message);
+      fail(MEDIA_ERRORS[mediaError.code] ?? { code: 'media_unknown', message: 'The video could not be played.' });
     };
     const onPageHide = () => {
       persist(true);
@@ -254,6 +341,10 @@ export function Player({ info, engineOverride }: { info: PlaybackInfo; engineOve
     video.addEventListener('pause', onPause);
     video.addEventListener('ended', onEnded);
     video.addEventListener('timeupdate', onTimeUpdate);
+    video.addEventListener('durationchange', onDuration);
+    video.addEventListener('loadedmetadata', onDuration);
+    video.addEventListener('progress', onProgress);
+    video.addEventListener('volumechange', onVolume);
     video.addEventListener('waiting', onWaiting);
     video.addEventListener('canplay', onCanPlay);
     video.addEventListener('error', onError);
@@ -264,12 +355,42 @@ export function Player({ info, engineOverride }: { info: PlaybackInfo; engineOve
       video.removeEventListener('pause', onPause);
       video.removeEventListener('ended', onEnded);
       video.removeEventListener('timeupdate', onTimeUpdate);
+      video.removeEventListener('durationchange', onDuration);
+      video.removeEventListener('loadedmetadata', onDuration);
+      video.removeEventListener('progress', onProgress);
+      video.removeEventListener('volumechange', onVolume);
       video.removeEventListener('waiting', onWaiting);
       video.removeEventListener('canplay', onCanPlay);
       video.removeEventListener('error', onError);
       window.removeEventListener('pagehide', onPageHide);
     };
   }, [fail, info, next, persist, titleId]);
+
+  // Stall watchdog: if the video should be playing (not paused, not ended) but its time
+  // has not moved for stallMs, report it instead of showing a frozen frame forever. This
+  // catches media requests that hang or fail without a fatal error event.
+  useEffect(() => {
+    if (status === 'error' || status === 'ended' || status === 'needs-gesture') return;
+    const video = videoRef.current;
+    if (!video) return;
+    let lastTime = video.currentTime;
+    let still = 0;
+    const tick = 1000;
+    const timer = window.setInterval(() => {
+      const waitingToPlay = !video.paused && !video.ended;
+      if (!waitingToPlay || video.currentTime !== lastTime) {
+        still = 0;
+        lastTime = video.currentTime;
+        return;
+      }
+      still += tick;
+      if (still >= stallMs) {
+        still = 0;
+        fail({ code: 'stalled', message: 'The video stopped loading. Your connection or the video source may be unavailable.' });
+      }
+    }, tick);
+    return () => window.clearInterval(timer);
+  }, [status, stallMs, fail, sourceIndex, attempt]);
 
   const playNext = useCallback(() => {
     if (next) navigate(watchPath(titleId, next.id), { replace: true });
@@ -286,26 +407,37 @@ export function Player({ info, engineOverride }: { info: PlaybackInfo; engineOve
     return () => window.clearTimeout(timer);
   }, [countdown, playNext]);
 
-  // Hide the resume notice after a few seconds.
+  // Hide transient notices after a few seconds.
   useEffect(() => {
     if (!resumedAt) return;
     const timer = window.setTimeout(() => setResumedAt(0), 6000);
     return () => window.clearTimeout(timer);
   }, [resumedAt]);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(''), 8000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
-  // Caption visibility.
+  // Caption track selection (applies again when tracks are re-attached).
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
     const apply = () => {
-      for (const track of Array.from(video.textTracks)) {
-        if (track.kind === 'captions' || track.kind === 'subtitles') track.mode = captionsOn ? 'showing' : 'hidden';
-      }
+      Array.from(video.textTracks).forEach((track, i) => {
+        if (track.kind === 'captions' || track.kind === 'subtitles') track.mode = i === captionIndex ? 'showing' : 'disabled';
+      });
     };
     apply();
     video.textTracks.addEventListener('addtrack', apply);
     return () => video.textTracks.removeEventListener('addtrack', apply);
-  }, [captionsOn, attempt]);
+  }, [captionIndex, attempt, sourceIndex]);
+
+  const chooseCaptions = (index: number) => {
+    setCaptionIndex(index);
+    writeCaptionPreference(index < 0 ? 'off' : info.captions[index].language);
+    setMenu(null);
+  };
 
   // Fullscreen state.
   useEffect(() => {
@@ -323,23 +455,39 @@ export function Player({ info, engineOverride }: { info: PlaybackInfo; engineOve
     } else if (container.requestFullscreen) {
       container.requestFullscreen().catch(() => video.webkitEnterFullscreen?.());
     } else {
-      video.webkitEnterFullscreen?.(); // iPhone Safari.
+      video.webkitEnterFullscreen?.(); // iPhone Safari: the system player takes over.
     }
   }, []);
 
   const togglePlay = useCallback(() => {
     const video = videoRef.current;
     if (!video) return;
-    if (video.paused || video.ended) void video.play().catch(() => setStatus('needs-gesture'));
-    else video.pause();
+    if (video.paused || video.ended) {
+      void video.play().catch(() => setStatus('needs-gesture'));
+    } else {
+      video.pause();
+    }
   }, []);
 
-  // Keyboard shortcuts: Space/K play-pause, F fullscreen, C captions, arrows seek 10 s.
+  const seekTo = useCallback((seconds: number) => {
+    const video = videoRef.current;
+    if (!video) return;
+    const end = Number.isFinite(video.duration) ? video.duration : Infinity;
+    video.currentTime = Math.max(0, Math.min(end, seconds));
+    setTime(video.currentTime);
+  }, []);
+
+  const toggleMute = useCallback(() => {
+    const video = videoRef.current;
+    if (video) video.muted = !video.muted;
+  }, []);
+
+  // Keyboard: Space/K play-pause, F fullscreen, C captions, M mute, arrows seek 10 s.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (target && (target.closest('input, select, textarea, button, a') || target === videoRef.current)) return;
+      if (target && target.closest('input, select, textarea, button, a, [role="menu"]')) return;
       const video = videoRef.current;
       if (!video) return;
       switch (event.key) {
@@ -352,87 +500,138 @@ export function Player({ info, engineOverride }: { info: PlaybackInfo; engineOve
           event.preventDefault();
           toggleFullscreen();
           break;
+        case 'm':
+          toggleMute();
+          break;
         case 'c':
-          setCaptionsOn((on) => !on);
+          if (info.captions.length) chooseCaptions(captionIndex >= 0 ? -1 : Math.max(0, info.captions.findIndex((c) => c.default)));
           break;
         case 'ArrowRight':
           event.preventDefault();
-          video.currentTime = Math.min(video.duration || Infinity, video.currentTime + 10);
+          seekTo(video.currentTime + 10);
           break;
         case 'ArrowLeft':
           event.preventDefault();
-          video.currentTime = Math.max(0, video.currentTime - 10);
+          seekTo(video.currentTime - 10);
           break;
         default:
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [toggleFullscreen, togglePlay]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [toggleFullscreen, togglePlay, toggleMute, seekTo, captionIndex, info.captions]);
 
-  // Fade the overlay while video plays and the pointer is still.
+  // Controls fade while video plays and nothing moves; any pointer, touch or key brings them back.
   useEffect(() => {
-    if (status !== 'playing') {
-      setIdle(false);
+    if (status !== 'playing' || menu) {
+      setControlsVisible(true);
       return;
     }
-    let timer = window.setTimeout(() => setIdle(true), 3000);
+    let timer = window.setTimeout(() => setControlsVisible(false), 3000);
     const wake = () => {
-      setIdle(false);
+      setControlsVisible(true);
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => setIdle(true), 3000);
+      timer = window.setTimeout(() => setControlsVisible(false), 3000);
     };
     const container = containerRef.current;
     container?.addEventListener('pointermove', wake);
-    container?.addEventListener('pointerdown', wake);
+    container?.addEventListener('focusin', wake);
     window.addEventListener('keydown', wake);
     return () => {
       window.clearTimeout(timer);
       container?.removeEventListener('pointermove', wake);
-      container?.removeEventListener('pointerdown', wake);
+      container?.removeEventListener('focusin', wake);
       window.removeEventListener('keydown', wake);
     };
-  }, [status]);
+  }, [status, menu]);
+
+  // Mouse: click the picture to play/pause. Touch: tap shows or hides the controls.
+  const onSurfacePointerUp = (event: PointerEvent) => {
+    if (event.target !== event.currentTarget) return;
+    if (menu) {
+      setMenu(null);
+      return;
+    }
+    if (event.pointerType === 'mouse') togglePlay();
+    else setControlsVisible((v) => !v || status !== 'playing');
+  };
 
   const label = episodeLabel(info);
-  const backPath = `/title/${titleId}`;
+  const backPath = `/title/${encodeURIComponent(titleId)}`;
+  const nearEnd = !!next && duration > 0 && duration - time <= SHOW_NEXT_BEFORE_END_SECONDS;
+  const playing = status === 'playing';
+  const showControls = controlsVisible || status !== 'playing';
+  const progressPct = duration > 0 ? (time / duration) * 100 : 0;
+  // Captions sit above the control bar while it is shown (it covers the bottom of the
+  // picture, which on a phone is a large share of it), then return to their usual place.
+  useEffect(() => {
+    const video = videoRef.current;
+    const container = containerRef.current;
+    if (!video || !container) return;
+    const place = () => {
+      const bar = container.querySelector<HTMLElement>('.player__controls');
+      const videoBox = video.getBoundingClientRect();
+      let line: number | null = null;
+      if (showControls && bar && videoBox.height > 0) {
+        const covered = videoBox.bottom - bar.getBoundingClientRect().top + 6;
+        if (covered > 0) line = Math.max(10, Math.min(95, ((videoBox.height - covered) / videoBox.height) * 100));
+      }
+      Array.from(video.textTracks).forEach((track) => {
+        if (track.mode !== 'showing' || !track.cues) return;
+        Array.from(track.cues).forEach((cue) => {
+          if (!(cue instanceof VTTCue)) return;
+          if (line === null) {
+            cue.snapToLines = true;
+            cue.line = 'auto';
+          } else {
+            cue.snapToLines = false;
+            cue.lineAlign = 'end';
+            cue.line = Math.round(line);
+          }
+        });
+      });
+    };
+    place();
+    const tracks = Array.from(video.textTracks);
+    tracks.forEach((track) => track.addEventListener('cuechange', place));
+    window.addEventListener('resize', place);
+    return () => {
+      tracks.forEach((track) => track.removeEventListener('cuechange', place));
+      window.removeEventListener('resize', place);
+    };
+  }, [showControls, captionIndex, attempt, sourceIndex]);
+
+  const bufferedPct = duration > 0 ? Math.min(100, (bufferedEnd / duration) * 100) : 0;
 
   return (
     <div
       ref={containerRef}
-      className={`player${idle ? ' player--idle' : ''}`}
+      className={`player${showControls ? '' : ' player--idle'}`}
       data-testid="player"
       data-status={status}
       data-engine={engine ?? ''}
+      data-source-index={sourceIndex}
     >
       <video
         ref={videoRef}
         className="player__video"
-        controls
         playsInline
         preload="metadata"
-        poster={info.backdrop.src}
+        poster={info.backdrop?.src}
         data-testid="video"
         aria-label={label ? `${info.titleName}, ${label}` : info.titleName}
       >
         {info.captions.map((track) => (
-          <track
-            key={track.url}
-            kind="captions"
-            src={track.url}
-            srcLang={track.language}
-            label={track.label}
-            default={track.default}
-          />
+          <track key={track.url} kind="captions" src={track.url} srcLang={track.language} label={track.label} />
         ))}
       </video>
 
+      <div className="player__surface" onPointerUp={onSurfacePointerUp} aria-hidden="true" />
+
       <div className="player__top">
-        <Link to={backPath} className="button button--ghost button--small player__back" aria-label="Back to title details">
-          <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18">
-            <path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-          </svg>
-          Back
+        <Link to={backPath} className="player__icon-button" aria-label={`Back to ${info.titleName}`} data-testid="player-back">
+          <Icon name="back" size={22} />
         </Link>
         <div className="player__heading">
           <h1 className="player__title">{info.titleName}</h1>
@@ -442,91 +641,197 @@ export function Player({ info, engineOverride }: { info: PlaybackInfo; engineOve
             </p>
           )}
         </div>
-        <div className="player__tools">
-          {info.captions.length > 0 && (
-            <button
-              type="button"
-              className="button button--ghost button--small"
-              aria-pressed={captionsOn}
-              onClick={() => setCaptionsOn((on) => !on)}
-              data-testid="captions-toggle"
-            >
-              {captionsOn ? 'Captions On' : 'Captions Off'}
-            </button>
-          )}
-          <button
-            type="button"
-            className="button button--ghost button--small"
-            onClick={toggleFullscreen}
-            data-testid="fullscreen-toggle"
-          >
-            {isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
-          </button>
-        </div>
       </div>
 
-      {buffering && status !== 'error' && status !== 'needs-gesture' && (
+      {buffering && status !== 'error' && status !== 'needs-gesture' && status !== 'paused' && (
         <div className="player__center" aria-hidden="true">
           <span className="spinner spinner--large" />
         </div>
       )}
 
-      {status === 'needs-gesture' && (
+      {(status === 'needs-gesture' || status === 'paused') && (
         <div className="player__center">
           <button
             type="button"
-            className="button button--primary button--large"
+            className="player__big-play"
             onClick={togglePlay}
+            aria-label={status === 'paused' ? 'Resume' : 'Play'}
             data-testid="tap-to-play"
           >
-            <svg aria-hidden="true" viewBox="0 0 24 24" width="22" height="22">
-              <path d="M8 5v14l11-7z" fill="currentColor" />
-            </svg>
-            Play
+            <Icon name="play" size={34} />
           </button>
         </div>
       )}
 
-      {resumedAt > 0 && status !== 'error' && (
-        <div className="player__toast" role="status" data-testid="resume-notice">
-          Resumed at {formatClock(resumedAt)}
-          <button
-            type="button"
-            className="link-button"
-            onClick={() => {
-              if (videoRef.current) videoRef.current.currentTime = 0;
-              setResumedAt(0);
-            }}
-          >
-            Start over
-          </button>
+      {(resumedAt > 0 || notice) && status !== 'error' && (
+        <div className="player__toast" role="status" data-testid={notice ? 'source-notice' : 'resume-notice'}>
+          {notice || `Resumed at ${formatClock(resumedAt)}`}
+          {!notice && (
+            <button
+              type="button"
+              className="link-button"
+              onClick={() => {
+                seekTo(0);
+                setResumedAt(0);
+              }}
+            >
+              Start Over
+            </button>
+          )}
         </div>
       )}
 
-      {next && nearEnd && status !== 'ended' && status !== 'error' && (
-        <button
-          type="button"
-          className="button button--primary player__next"
-          onClick={playNext}
-          data-testid="next-episode"
-        >
+      {nearEnd && status !== 'ended' && status !== 'error' && next && (
+        <button type="button" className="button button--primary player__next" onClick={playNext} data-testid="next-episode">
           Next Episode
-          <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18">
-            <path d="M6 5v14l9-7zM16 5h2v14h-2z" fill="currentColor" />
-          </svg>
+          <Icon name="next" size={18} />
         </button>
       )}
 
+      <div className="player__controls" data-testid="player-controls">
+        <div className="seek">
+          <span className="seek__buffered" style={{ width: `${bufferedPct}%` }} aria-hidden="true" />
+          <span className="seek__played" style={{ width: `${progressPct}%` }} aria-hidden="true" />
+          <input
+            className="seek__input"
+            type="range"
+            min={0}
+            max={duration || 0}
+            step={1}
+            value={Math.min(time, duration || 0)}
+            onChange={(e: ChangeEvent<HTMLInputElement>) => seekTo(Number(e.target.value))}
+            aria-label="Seek"
+            aria-valuetext={`${formatClock(time)} of ${formatClock(duration)}`}
+            disabled={!duration || status === 'error'}
+            data-testid="seek"
+          />
+        </div>
+        <div className="player__bar">
+          <button type="button" className="player__icon-button" onClick={togglePlay} aria-label={playing ? 'Pause' : 'Play'} data-testid="play-pause">
+            <Icon name={playing ? 'pause' : 'play'} size={24} />
+          </button>
+          <button type="button" className="player__icon-button hide-narrow" onClick={() => seekTo(time - 10)} aria-label="Back 10 seconds">
+            <Icon name="replay" size={22} />
+          </button>
+          <button type="button" className="player__icon-button hide-narrow" onClick={() => seekTo(time + 10)} aria-label="Forward 10 seconds">
+            <Icon name="forward" size={22} />
+          </button>
+          <button type="button" className="player__icon-button hide-narrow" onClick={toggleMute} aria-label={muted ? 'Unmute' : 'Mute'} aria-pressed={muted}>
+            <Icon name={muted || volume === 0 ? 'muted' : 'volume'} size={22} />
+          </button>
+          <input
+            className="volume hide-narrow hide-touch"
+            type="range"
+            min={0}
+            max={1}
+            step={0.05}
+            value={muted ? 0 : volume}
+            onChange={(e) => {
+              const video = videoRef.current;
+              if (!video) return;
+              video.volume = Number(e.target.value);
+              video.muted = video.volume === 0;
+            }}
+            aria-label="Volume"
+          />
+          <span className="player__time" data-testid="time">
+            {formatClock(time)} <span className="muted">/ {formatClock(duration)}</span>
+          </span>
+          <span className="player__spacer" />
+          {previous && (
+            <Link to={watchPath(titleId, previous.id)} replace className="player__icon-button hide-narrow" aria-label={`Previous episode: ${episodeCode(previous)} ${previous.name}`} data-testid="previous-episode">
+              <Icon name="previous" size={22} />
+            </Link>
+          )}
+          {next && (
+            <Link to={watchPath(titleId, next.id)} replace className="player__icon-button" aria-label={`Next episode: ${episodeCode(next)} ${next.name}`} data-testid="next-episode-control">
+              <Icon name="next" size={22} />
+            </Link>
+          )}
+          {info.captions.length > 0 && (
+            <div className="player__menu-anchor">
+              <button
+                type="button"
+                className={`player__icon-button${captionIndex >= 0 ? ' is-on' : ''}`}
+                aria-label="Captions"
+                aria-haspopup="menu"
+                aria-expanded={menu === 'captions'}
+                onClick={() => setMenu((m) => (m === 'captions' ? null : 'captions'))}
+                data-testid="captions-toggle"
+                data-captions={captionIndex >= 0 ? info.captions[captionIndex].language : 'off'}
+              >
+                <Icon name="captions" size={22} />
+              </button>
+              {menu === 'captions' && (
+                <ul className="player__menu" role="menu" aria-label="Captions">
+                  <li role="none">
+                    <button type="button" role="menuitemradio" aria-checked={captionIndex < 0} onClick={() => chooseCaptions(-1)}>
+                      Off
+                    </button>
+                  </li>
+                  {info.captions.map((c, i) => (
+                    <li role="none" key={c.url}>
+                      <button type="button" role="menuitemradio" aria-checked={captionIndex === i} onClick={() => chooseCaptions(i)} data-testid={`captions-${c.language}`}>
+                        {c.label}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+          {sources.length > 1 && (
+            <div className="player__menu-anchor">
+              <button
+                type="button"
+                className="player__icon-button"
+                aria-label="Video source"
+                aria-haspopup="menu"
+                aria-expanded={menu === 'source'}
+                onClick={() => setMenu((m) => (m === 'source' ? null : 'source'))}
+                data-testid="source-toggle"
+              >
+                <Icon name="settings" size={22} />
+              </button>
+              {menu === 'source' && (
+                <ul className="player__menu" role="menu" aria-label="Video source">
+                  {sources.map((s, i) => (
+                    <li role="none" key={s.id}>
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={sourceIndex === i}
+                        onClick={() => {
+                          setMenu(null);
+                          failedSourcesRef.current.delete(i);
+                          if (i !== sourceIndex) setSourceIndex(i);
+                        }}
+                        data-testid={`source-option-${i}`}
+                      >
+                        {sourceName(s, i)}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+          <button type="button" className="player__icon-button" onClick={toggleFullscreen} aria-label={isFullscreen ? 'Exit full screen' : 'Full screen'} data-testid="fullscreen-toggle">
+            <Icon name={isFullscreen ? 'exitFullscreen' : 'fullscreen'} size={22} />
+          </button>
+        </div>
+      </div>
+
       {status === 'ended' && next && countdown !== null && (
         <div className="player__overlay" role="dialog" aria-label="Up next" data-testid="up-next">
-          <p className="player__overlay-eyebrow">Up next</p>
+          <p className="eyebrow">Up next</p>
           <p className="player__overlay-title">
-            S{next.season}:E{next.episode} {next.name}
+            {episodeCode(next)} {next.name}
           </p>
           <p>Starting in {countdown} seconds.</p>
-          <div className="hero__actions">
+          <div className="actions">
             <button type="button" className="button button--primary" onClick={playNext} data-testid="play-next-now">
-              Play Next Episode
+              <Icon name="play" size={18} /> Play Next Episode
             </button>
             <button type="button" className="button button--ghost" onClick={() => setCountdown(null)}>
               Cancel
@@ -536,20 +841,40 @@ export function Player({ info, engineOverride }: { info: PlaybackInfo; engineOve
       )}
 
       {status === 'error' && error && (
-        <div className="player__overlay" role="alert" data-testid="player-error">
-          <p className="player__overlay-title">Something went wrong</p>
+        <div className="player__overlay" role="alert" data-testid="player-error" data-code={error.code}>
+          <Icon name="alert" size={30} className="player__overlay-icon" />
+          <p className="player__overlay-title">This video can’t play right now</p>
           <p>{error.message}</p>
-          <div className="hero__actions">
+          <p className="status__code">Code: {error.code}</p>
+          <div className="actions">
             <button
               type="button"
               className="button button--primary"
-              onClick={() => setAttempt((n) => n + 1)}
+              onClick={() => {
+                failedSourcesRef.current.clear();
+                setAttempt((n) => n + 1);
+              }}
               data-testid="try-again"
             >
-              Try Again
+              <Icon name="refresh" size={18} /> Try Again
             </button>
+            {sources.length > 1 && (
+              <button
+                type="button"
+                className="button"
+                onClick={() => {
+                  const nextIndex = (sourceIndex + 1) % sources.length;
+                  failedSourcesRef.current.clear();
+                  setSourceIndex(nextIndex);
+                  setAttempt((n) => n + 1);
+                }}
+                data-testid="try-other-source"
+              >
+                Try Source {((sourceIndex + 1) % sources.length) + 1}
+              </button>
+            )}
             <Link to={backPath} className="button button--ghost">
-              Back to details
+              Back to Details
             </Link>
           </div>
         </div>

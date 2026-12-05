@@ -4,6 +4,7 @@
 #include <pthread.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
@@ -105,6 +106,53 @@ std::string read_text_file(const std::filesystem::path& path) {
   return ss.str();
 }
 
+// True when Accept-Encoding allows gzip (a "gzip" or "*" entry without q=0).
+bool accepts_gzip(const std::string& header) {
+  std::istringstream entries(header);
+  std::string entry;
+  while (std::getline(entries, entry, ',')) {
+    const auto semicolon = entry.find(';');
+    auto name = entry.substr(0, semicolon);
+    name.erase(0, name.find_first_not_of(" \t"));
+    name.erase(name.find_last_not_of(" \t") + 1);
+    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return std::tolower(c); });
+    if (name != "gzip" && name != "*") continue;
+    if (semicolon == std::string::npos) return true;
+    auto params = entry.substr(semicolon + 1);
+    params.erase(std::remove_if(params.begin(), params.end(), [](unsigned char c) { return std::isspace(c); }),
+                 params.end());
+    if (!starts_with(params, "q=")) return true;
+    try {
+      return std::stod(params.substr(2)) > 0.0;
+    } catch (const std::exception&) {
+      return false;
+    }
+  }
+  return false;
+}
+
+// Serves dist/assets/<file>.gz (written by scripts/compress-assets.mjs at build time) to
+// clients that accept gzip, so single-service hosting sends compressed JavaScript and CSS
+// without compressing on every request. Anything else falls through to the static mount.
+bool serve_precompressed_asset(const std::filesystem::path& web_root, const Request& req, Response& res) {
+  static const std::regex pattern(R"(^/assets/[A-Za-z0-9_.-]{1,160}\.(js|css|svg|json)$)");
+  if (web_root.empty() || !std::regex_match(req.path, pattern) || req.path.find("..") != std::string::npos) return false;
+  if (!accepts_gzip(req.get_header_value("Accept-Encoding"))) return false;
+  const auto file = web_root / "assets" / (req.path.substr(std::string_view("/assets/").size()) + ".gz");
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(file, ec)) return false;
+  std::string type = "application/octet-stream";
+  if (ends_with(req.path, ".js")) type = "text/javascript; charset=utf-8";
+  else if (ends_with(req.path, ".css")) type = "text/css; charset=utf-8";
+  else if (ends_with(req.path, ".svg")) type = "image/svg+xml";
+  else if (ends_with(req.path, ".json")) type = "application/json";
+  res.status = 200;
+  res.set_header("Content-Encoding", "gzip");
+  res.set_header("Vary", "Accept-Encoding");
+  res.set_content(read_text_file(file), type);
+  return true;
+}
+
 bool is_json_request(const Request& req) {
   return starts_with(req.get_header_value("Content-Type"), "application/json");
 }
@@ -154,7 +202,11 @@ void configure_server(httplib::Server& server, AppContext& app) {
   server.set_keep_alive_timeout(5);
   server.set_read_timeout(30);
 
-  server.set_pre_routing_handler([](const Request& req, Response& res) {
+  server.set_pre_routing_handler([&config](const Request& req, Response& res) {
+    if (req.method == "GET" || req.method == "HEAD") {
+      return serve_precompressed_asset(config.web_root, req, res) ? httplib::Server::HandlerResponse::Handled
+                                                                  : httplib::Server::HandlerResponse::Unhandled;
+    }
     if (req.method != "POST" && req.method != "PUT" && req.method != "PATCH" && req.method != "DELETE") {
       return httplib::Server::HandlerResponse::Unhandled;
     }
@@ -220,6 +272,7 @@ void configure_server(httplib::Server& server, AppContext& app) {
       res.set_header("X-Robots-Tag", "noindex, nofollow");
     } else if (starts_with(req.path, "/assets/") && res.status == 200) {
       res.set_header("Cache-Control", "public, max-age=31536000, immutable");
+      if (!res.has_header("Vary")) res.set_header("Vary", "Accept-Encoding");
     } else if (!starts_with(req.path, "/api/") && res.status == 200 && !res.has_header("Cache-Control")) {
       // index.html and other top-level files: always revalidate.
       res.set_header("Cache-Control", "no-cache");

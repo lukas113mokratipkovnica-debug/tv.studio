@@ -14,7 +14,7 @@ export interface ProgressEntry {
   kind: 'movie' | 'series';
   titleName: string;
   episodeLabel?: string;
-  backdrop: Artwork;
+  backdrop: Artwork | null;
   position: number;
   duration: number;
   updatedAt: number;

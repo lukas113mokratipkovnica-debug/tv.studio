@@ -1,48 +1,63 @@
-import { NavLink, useLocation, useSearchParams } from 'react-router';
+import { Link, useLocation, useSearchParams } from 'react-router';
 
+import { Icon, type IconName } from './Icon';
 import { Wordmark } from './Wordmark';
 
-export function Header() {
-  const location = useLocation();
-  const [params] = useSearchParams();
-  const onBrowse = location.pathname === '/browse';
-  const type = onBrowse ? params.get('type') : null;
+interface NavItem {
+  to: string;
+  label: string;
+  icon: IconName;
+  match: (path: string, type: string | null) => boolean;
+  testId: string;
+}
 
+const NAV: NavItem[] = [
+  { to: '/', label: 'Home', icon: 'home', match: (p) => p === '/', testId: 'nav-home' },
+  { to: '/browse?type=movie', label: 'Movies', icon: 'film', match: (p, t) => p === '/browse' && t === 'movie', testId: 'nav-movies' },
+  { to: '/browse?type=series', label: 'TV Shows', icon: 'tv', match: (p, t) => p === '/browse' && t === 'series', testId: 'nav-shows' },
+  { to: '/search', label: 'Search', icon: 'search', match: (p, t) => p === '/search' || (p === '/browse' && !t), testId: 'nav-search' },
+];
+
+function NavLinks({ variant }: { variant: 'pill' | 'tab' }) {
+  const { pathname } = useLocation();
+  const [params] = useSearchParams();
+  const type = params.get('type');
   return (
-    <header className="site-header">
-      <div className="site-header__inner">
-        <Wordmark />
-        <nav className="site-nav" aria-label="Main">
-          <NavLink to="/" end className={({ isActive }) => `site-nav__link${isActive ? ' is-active' : ''}`}>
-            Home
-          </NavLink>
-          <NavLink
-            to="/browse?type=movie"
-            className={`site-nav__link${type === 'movie' ? ' is-active' : ''}`}
-            aria-current={type === 'movie' ? 'page' : undefined}
+    <>
+      {NAV.map((item) => {
+        const active = item.match(pathname, type);
+        return (
+          <Link
+            key={item.to}
+            to={item.to}
+            className={`${variant === 'pill' ? 'pill-nav__link' : 'tab-bar__link'}${active ? ' is-active' : ''}`}
+            aria-current={active ? 'page' : undefined}
+            data-testid={`${item.testId}-${variant}`}
           >
-            Movies
-          </NavLink>
-          <NavLink
-            to="/browse?type=series"
-            className={`site-nav__link${type === 'series' ? ' is-active' : ''}`}
-            aria-current={type === 'series' ? 'page' : undefined}
-          >
-            TV Shows
-          </NavLink>
-          <NavLink
-            to="/browse"
-            className={`site-nav__link site-nav__search${onBrowse && !type ? ' is-active' : ''}`}
-            aria-current={onBrowse && !type ? 'page' : undefined}
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18">
-              <circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" strokeWidth="2" />
-              <path d="M20 20l-4-4" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-            </svg>
-            Search
-          </NavLink>
-        </nav>
-      </div>
-    </header>
+            <Icon name={item.icon} size={variant === 'pill' ? 18 : 22} />
+            <span>{item.label}</span>
+          </Link>
+        );
+      })}
+    </>
+  );
+}
+
+/** Desktop: wordmark plus a floating pill navigation. Mobile: wordmark on top, tab bar at the bottom. */
+export function Header() {
+  return (
+    <>
+      <header className="site-header">
+        <div className="site-header__inner">
+          <Wordmark />
+          <nav className="pill-nav" aria-label="Main">
+            <NavLinks variant="pill" />
+          </nav>
+        </div>
+      </header>
+      <nav className="tab-bar" aria-label="Main (mobile)">
+        <NavLinks variant="tab" />
+      </nav>
+    </>
   );
 }

@@ -1,5 +1,7 @@
 import { expect, test } from '@playwright/test';
 
+import { noHorizontalScroll, waitForPlayback } from './helpers';
+
 test.describe('Browsing', () => {
   test('home page shows the featured title, Movies, and TV Shows', async ({ page }) => {
     await page.goto('/');
@@ -75,12 +77,20 @@ test.describe('Browsing', () => {
 
   test('header navigation opens Movies and TV Shows', async ({ page }) => {
     await page.goto('/');
-    await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'TV Shows' }).click();
+    const nav = page.getByRole('navigation', { name: 'Main', exact: true });
+    await expect(nav.getByRole('link', { name: 'Home' })).toHaveAttribute('aria-current', 'page');
+    await nav.getByRole('link', { name: 'TV Shows' }).click();
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('TV Shows');
-    await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Movies' }).click();
+    await expect(nav.getByRole('link', { name: 'TV Shows' })).toHaveAttribute('aria-current', 'page');
+    await expect(nav.getByRole('link', { name: 'Movies' })).not.toHaveAttribute('aria-current', 'page');
+    await nav.getByRole('link', { name: 'Movies' }).click();
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Movies');
-    // Admin links never appear in public navigation.
-    await expect(page.locator('a[href*="admin"]')).toHaveCount(0);
+    // Private Access is never linked from public pages.
+    for (const path of ['/', '/browse', '/search', '/title/northbound-signal']) {
+      await page.goto(path);
+      await expect(page.getByTestId('hero').or(page.locator('h1')).first()).toBeVisible();
+      await expect(page.locator('a[href*="admin"], a[href^="/owner"], a[href^="/moderator"]')).toHaveCount(0);
+    }
   });
 
   test('rows support keyboard navigation', async ({ page }) => {
@@ -102,7 +112,44 @@ test.describe('Browsing', () => {
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Northbound Signal');
     await expect(page.getByTestId('episode-link')).toHaveCount(2);
     await expect(page.getByTestId('episode-link').nth(1)).toContainText('2. The Relay Tower');
-    await expect(page.getByTestId('play-button')).toHaveText(/Play Episode 1/);
+    await expect(page.getByTestId('play-button')).toHaveText(/Play S1:E1/);
+    await expect(page.getByTestId('info-card')).toContainText(/Ends at \d{1,2}:\d{2} (AM|PM)/);
+    await expect(page.getByTestId('season-select')).toHaveCount(0); // One season: shown as a label.
+    // Newest first reverses the list.
+    await page.getByRole('button', { name: 'Newest' }).click();
+    await expect(page.getByTestId('episode-link').first()).toContainText('2. The Relay Tower');
+  });
+
+  test('journey: home → search → movie details → playback', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('navigation', { name: 'Main', exact: true }).getByRole('link', { name: 'Search' }).click();
+    await expect(page).toHaveURL(/\/search$/);
+    await expect(page.getByTestId('search-input')).toBeFocused();
+    await page.getByTestId('search-input').fill('orchard');
+    await expect(page).toHaveURL(/\/search\?q=orchard$/);
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText('Results for “orchard”');
+    await page.getByTestId('results').getByTestId('poster-card').first().click();
+    await expect(page).toHaveURL(/\/title\/midnight-orchard$/);
+    await expect(page.getByTestId('play-button')).toHaveText(/Watch Now/);
+    await page.getByTestId('play-button').click();
+    await expect(page).toHaveURL(/\/watch\/midnight-orchard$/);
+    const first = await waitForPlayback(page, 1);
+    await page.waitForTimeout(1500);
+    expect(await page.evaluate(() => document.querySelector('video')!.currentTime)).toBeGreaterThan(first + 1);
+    // Back returns to the search results with the query intact.
+    await page.goBack();
+    await page.goBack();
+    await expect(page).toHaveURL(/\/search\?q=orchard$/);
+    await expect(page.getByTestId('search-input')).toHaveValue('orchard');
+  });
+
+  test('desktop pages have no horizontal scroll at 1440 px', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    for (const path of ['/', '/search?q=a', '/title/northbound-signal', '/watch/paper-lanterns']) {
+      await page.goto(path);
+      await page.waitForTimeout(400);
+      await noHorizontalScroll(page);
+    }
   });
 
   test('unknown pages and titles show a friendly message', async ({ page }) => {

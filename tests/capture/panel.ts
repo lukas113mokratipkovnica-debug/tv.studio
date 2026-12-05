@@ -1,12 +1,16 @@
 import type { Page } from '@playwright/test';
 
-/** Opens the owner or moderator panel with the test instance's credentials (before: one admin). */
+/**
+ * Opens the Owner or Moderator Panel through Private Access with the isolated test
+ * instance's random passwords (provided by scripts/run-e2e.mjs, never written to disk).
+ * The server decides the role from the password; the panel testid confirms it.
+ */
 export async function openPrivatePanel(page: Page, base: string, role: 'owner' | 'moderator'): Promise<boolean> {
-  if (role === 'moderator') return false; // The original build has a single admin role.
+  const password = role === 'owner' ? process.env.E2E_OWNER_PASSWORD : process.env.E2E_MODERATOR_PASSWORD;
+  if (!password) return false;
   await page.goto(`${base}/admin`);
-  await page.getByLabel('Username').fill(process.env.E2E_ADMIN_USER ?? '');
-  await page.getByLabel('Password').fill(process.env.E2E_ADMIN_PASSWORD ?? '');
-  await page.getByRole('button', { name: /sign in/i }).click();
-  await page.getByTestId('admin-dashboard').waitFor();
+  await page.getByTestId('private-access-password').fill(password);
+  await page.keyboard.press('Enter');
+  await page.getByTestId(`${role}-panel`).waitFor();
   return true;
 }

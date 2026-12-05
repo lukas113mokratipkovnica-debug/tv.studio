@@ -1,5 +1,7 @@
-// Typed client for the MILF Studios API. In development Vite proxies /api and /media
-// to the C++ server, so every request stays on the page's own origin.
+// Typed client for the public MILF Studios API. Requests stay on the page's own origin
+// (Vite proxies /api and /media in development; the API serves the app in production).
+// Private Access (owner and moderator) calls live in ./private/client.ts so that code is
+// only downloaded when the panel or the Private Access dialog is opened.
 
 export interface Artwork {
   src: string;
@@ -17,8 +19,9 @@ export interface TitleSummary {
   maturityRating: string;
   featured: boolean;
   genres: string[];
-  poster: Artwork;
-  backdrop: Artwork;
+  /** null when the owner chose "no artwork"; the app shows a designed placeholder. */
+  poster: Artwork | null;
+  backdrop: Artwork | null;
   runtimeMinutes?: number;
   seasonCount?: number;
   episodeCount?: number;
@@ -31,10 +34,14 @@ export interface Episode {
   name: string;
   synopsis: string;
   runtimeMinutes: number;
-  still: Artwork;
+  runtimeSeconds: number;
+  available: boolean;
+  still: Artwork | null;
 }
 
 export interface TitleDetail extends TitleSummary {
+  status?: 'published' | 'draft';
+  available?: boolean;
   seasons?: { season: number; episodes: Episode[] }[];
 }
 
@@ -62,45 +69,33 @@ export interface EpisodeRef {
   name: string;
 }
 
+export interface MediaSource {
+  id: number;
+  type: 'hls' | 'mp4';
+  url: string;
+  label: string;
+  origin: 'library' | 'remote';
+  mimeType: string;
+}
+
+export interface CaptionTrack {
+  language: string;
+  label: string;
+  url: string;
+  default: boolean;
+}
+
 export interface PlaybackInfo {
   titleId: string;
   titleName: string;
   kind: 'movie' | 'series';
-  backdrop: Artwork;
+  backdrop: Artwork | null;
   episode: EpisodeRef | null;
   nextEpisode: EpisodeRef | null;
+  previousEpisode: EpisodeRef | null;
   durationSeconds: number;
-  sources: { type: 'hls' | 'mp4'; url: string; mimeType: string }[];
-  captions: { language: string; label: string; url: string; default: boolean }[];
-}
-
-export interface AdminSession {
-  authenticated: boolean;
-  username: string;
-  csrfToken: string;
-}
-
-export type StatsRange = '24h' | '7d' | '30d';
-
-export interface AdminStats {
-  range: StatsRange;
-  bucket: 'hour' | 'day';
-  from: number;
-  to: number;
-  watchingNow: number;
-  playbackStarts: number;
-  hoursWatched: number;
-  secondsWatched: number;
-  playbackErrors: number;
-  series: { start: number; hours: number; seconds: number }[];
-  topTitles: {
-    titleId: string;
-    name: string;
-    kind: string;
-    hoursWatched: number;
-    secondsWatched: number;
-    playbackStarts: number;
-  }[];
+  sources: MediaSource[];
+  captions: CaptionTrack[];
 }
 
 export class ApiError extends Error {
@@ -115,7 +110,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response;
   try {
     response = await fetch(path, { credentials: 'same-origin', ...init });
@@ -142,7 +137,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return body as T;
 }
 
-function query(params: Record<string, string | number | undefined>): string {
+export function query(params: Record<string, string | number | undefined>): string {
   const search = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined && value !== '') search.set(key, String(value));
@@ -159,20 +154,14 @@ export const api = {
   title: (id: string) => request<TitleDetail>(`/api/catalog/titles/${encodeURIComponent(id)}`),
   playback: (titleId: string, episodeId?: string) =>
     request<PlaybackInfo>(`/api/playback/${encodeURIComponent(titleId)}${query({ episode: episodeId })}`),
-
-  adminSession: () => request<AdminSession>('/api/admin/session'),
-  signIn: (username: string, password: string) =>
-    request<AdminSession>('/api/admin/sign-in', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password }),
-    }),
-  signOut: (csrfToken: string) =>
-    request<{ authenticated: false }>('/api/admin/sign-out', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
-      body: '{}',
-    }),
-  stats: (range: StatsRange) => request<AdminStats>(`/api/admin/stats${query({ range })}`),
-  live: () => request<{ watchingNow: number; at: number }>('/api/admin/live'),
 };
+
+export function watchPath(titleId: string, episodeId?: string): string {
+  return episodeId
+    ? `/watch/${encodeURIComponent(titleId)}?episode=${encodeURIComponent(episodeId)}`
+    : `/watch/${encodeURIComponent(titleId)}`;
+}
+
+export function episodeCode(e: { season: number; episode: number }): string {
+  return `S${e.season}:E${e.episode}`;
+}

@@ -1,5 +1,7 @@
 import { useRef, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
-import { Link, useNavigate } from 'react-router';
+import { Link } from 'react-router';
+
+import { openPrivateAccess } from '../lib/privateAccess';
 
 /** Two touch taps closer together than this (ms) count as a double-tap. */
 const DOUBLE_TAP_MS = 400;
@@ -9,15 +11,14 @@ const DOUBLE_TAP_SLOP = 24;
 /**
  * "MILF Studios" rendered as one continuous wordmark. Only the F is interactive: a
  * double-click (mouse), a double-tap (touch or pen), or Enter/Space while it has
- * keyboard focus opens /admin. A single click or tap does nothing. M, I, L and
- * "Studios" are an ordinary link to the home page.
+ * keyboard focus opens the Private Access dialog. A single click or tap does nothing.
+ * M, I, L and "Studios" are an ordinary link to the home page.
  */
 export function Wordmark() {
-  const navigate = useNavigate();
   const lastPointerType = useRef<string>('mouse');
   const lastTap = useRef<{ time: number; x: number; y: number } | null>(null);
 
-  const openAdmin = () => navigate('/admin');
+  const openAccess = () => openPrivateAccess();
 
   const onPointerDown = (event: PointerEvent<HTMLSpanElement>) => {
     lastPointerType.current = event.pointerType;
@@ -43,7 +44,7 @@ export function Wordmark() {
     ) {
       lastTap.current = null;
       event.preventDefault();
-      openAdmin();
+      openAccess();
       return;
     }
     lastTap.current = { time: now, x: event.clientX, y: event.clientY };
@@ -53,7 +54,7 @@ export function Wordmark() {
     event.preventDefault();
     // Touch double-taps are handled in onPointerUp; ignore emulated dblclick events.
     if (lastPointerType.current !== 'mouse') return;
-    openAdmin();
+    openAccess();
   };
 
   const onClick = (event: MouseEvent<HTMLSpanElement>) => {
@@ -65,7 +66,7 @@ export function Wordmark() {
   const onKeyDown = (event: KeyboardEvent<HTMLSpanElement>) => {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
-      openAdmin();
+      openAccess();
     }
   };
 

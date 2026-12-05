@@ -1,0 +1,62 @@
+{
+  "label": "after",
+  "horizontalOverflowPx": {
+    "390": 0,
+    "1440": 0
+  },
+  "homeMobile": {
+    "conditions": "iPhone 13 profile (Chromium), 4x CPU slowdown, 1.6 Mbps down / 150 ms RTT, cache disabled, median of 3",
+    "fcpMs": 1140,
+    "lcpMs": 1864,
+    "cls": 0,
+    "loadMs": 1041,
+    "jsKb": 105,
+    "cssKb": 7,
+    "imageKb": 145,
+    "imageCount": 6,
+    "jsFiles": [
+      "index-DeqkPkMQ.js"
+    ],
+    "runs": [
+      {
+        "fcpMs": 1140,
+        "lcpMs": 1928,
+        "cls": 0,
+        "loadMs": 1041,
+        "jsFiles": [
+          "index-DeqkPkMQ.js"
+        ],
+        "jsKb": 105,
+        "cssKb": 7,
+        "imageKb": 145,
+        "imageCount": 6
+      },
+      {
+        "fcpMs": 1112,
+        "lcpMs": 1736,
+        "cls": 0,
+        "loadMs": 1016,
+        "jsFiles": [
+          "index-DeqkPkMQ.js"
+        ],
+        "jsKb": 105,
+        "cssKb": 7,
+        "imageKb": 145,
+        "imageCount": 6
+      },
+      {
+        "fcpMs": 1180,
+        "lcpMs": 1864,
+        "cls": 0,
+        "loadMs": 1080,
+        "jsFiles": [
+          "index-DeqkPkMQ.js"
+        ],
+        "jsKb": 105,
+        "cssKb": 7,
+        "imageKb": 145,
+        "imageCount": 6
+      }
+    ]
+  }
+}

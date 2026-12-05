@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 
-import { letterCenter, waitForPlayback } from './helpers';
+import { enterPassword, letterCenter, MODERATOR_PASSWORD, noHorizontalScroll, OWNER_PASSWORD, waitForPlayback } from './helpers';
 
 // Runs in the "mobile-touch-emulated" project: iPhone 13 viewport, touch events, and a
 // mobile user agent (on Chromium unless MOBILE_BROWSER=webkit and WebKit is installed).
@@ -21,12 +21,29 @@ test.describe('Touch (emulated mobile)', () => {
     expect(await page.$eval('body', (el) => getComputedStyle(el).touchAction)).toBe('auto');
   });
 
-  test('double-tap on F opens the admin area', async ({ page }) => {
+  test('double-tap on F opens Private Access; owner and moderator panels work by touch', async ({ page }) => {
     await page.goto('/browse');
     const f = await letterCenter(page, '[data-testid=wordmark-f]', 0);
     await doubleTap(page, f.x, f.y);
-    await expect(page).toHaveURL(/\/admin$/);
-    await expect(page.getByTestId('admin-signin')).toBeVisible();
+    await expect(page.getByTestId('private-access-dialog')).toBeVisible();
+    await enterPassword(page, MODERATOR_PASSWORD);
+    await expect(page.getByTestId('moderator-panel')).toBeVisible();
+    await noHorizontalScroll(page);
+    await page.getByTestId('incident-filter-all').tap();
+    await expect(page.getByTestId('incident-filter-all')).toHaveAttribute('aria-pressed', 'true');
+    await page.getByTestId('sign-out').tap();
+    await expect(page).toHaveURL(/\/$/);
+
+    const f2 = await letterCenter(page, '[data-testid=wordmark-f]', 0);
+    await doubleTap(page, f2.x, f2.y);
+    await enterPassword(page, OWNER_PASSWORD);
+    await expect(page.getByTestId('owner-panel')).toBeVisible();
+    for (const tab of ['analytics', 'reports', 'catalog', 'activity']) {
+      await page.getByTestId(`owner-tab-${tab}`).tap();
+      await page.waitForTimeout(300);
+      await noHorizontalScroll(page);
+    }
+    await page.getByTestId('sign-out').tap();
   });
 
   test('a single tap on F does nothing', async ({ page }) => {
@@ -35,6 +52,7 @@ test.describe('Touch (emulated mobile)', () => {
     await page.touchscreen.tap(f.x, f.y);
     await page.waitForTimeout(800);
     await expect(page).toHaveURL(/\/browse$/);
+    await expect(page.getByTestId('private-access-dialog')).toHaveCount(0);
   });
 
   test('two slow taps on F do not count as a double-tap', async ({ page }) => {
@@ -42,7 +60,7 @@ test.describe('Touch (emulated mobile)', () => {
     const f = await letterCenter(page, '[data-testid=wordmark-f]', 0);
     await doubleTap(page, f.x, f.y, 700);
     await page.waitForTimeout(500);
-    await expect(page).toHaveURL(/\/browse$/);
+    await expect(page.getByTestId('private-access-dialog')).toHaveCount(0);
   });
 
   test('double-tapping M, I, L, or Studios never opens the admin area', async ({ page }) => {
@@ -57,7 +75,7 @@ test.describe('Touch (emulated mobile)', () => {
       const p = await letterCenter(page, selector, index);
       await doubleTap(page, p.x, p.y);
       await page.waitForTimeout(500);
-      await expect(page, `${selector} #${index}`).not.toHaveURL(/\/admin/);
+      await expect(page.getByTestId('private-access-dialog'), `${selector} #${index}`).toHaveCount(0);
     }
   });
 
@@ -96,8 +114,61 @@ test.describe('Touch (emulated mobile)', () => {
     await expect(page).toHaveURL(/\/title\/northbound-signal$/);
     await page.getByTestId('play-button').tap();
     await expect(page.getByTestId('episode-label')).toHaveText('S1:E1 Static on the Line');
-    const tapToPlay = page.getByTestId('tap-to-play');
-    if (await tapToPlay.isVisible().catch(() => false)) await tapToPlay.tap();
     await waitForPlayback(page, 1);
+    // Video first: the player sits at the top, full width, with nothing above it.
+    const stage = (await page.locator('.watch__stage').boundingBox())!;
+    expect(stage.y).toBeLessThanOrEqual(1);
+    expect(stage.width).toBeGreaterThanOrEqual(389);
+    // Every control fits inside the screen.
+    const bar = (await page.locator('.player__bar').boundingBox())!;
+    for (const button of await page.locator('.player__bar > *:visible').all()) {
+      const b = (await button.boundingBox())!;
+      expect(b.x + b.width).toBeLessThanOrEqual(bar.x + bar.width + 1);
+    }
+    // Regression: captions were drawn under the control bar on a phone. While the
+    // controls are shown (always when paused), cues sit above the bar.
+    await page.evaluate(() => document.querySelector('video')!.pause());
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const track = Array.from(document.querySelector('video')!.textTracks).find((t) => t.mode === 'showing');
+          const cue = track?.cues?.[0] as VTTCue | undefined;
+          return cue ? { line: cue.line, snap: cue.snapToLines } : null;
+        }),
+      )
+      .toMatchObject({ snap: false });
+    const cueLine = await page.evaluate(() => {
+      const track = Array.from(document.querySelector('video')!.textTracks).find((t) => t.mode === 'showing')!;
+      return (track.cues![0] as VTTCue).line as number;
+    });
+    const video = (await page.locator('video').boundingBox())!;
+    const controls = (await page.getByTestId('player-controls').boundingBox())!;
+    expect(video.y + (video.height * cueLine) / 100).toBeLessThanOrEqual(controls.y + 1);
+    // Next episode by touch changes the media.
+    const firstSrc = await page.evaluate(() => document.querySelector('video')!.currentSrc);
+    await page.getByTestId('watch-next').tap();
+    await expect(page.getByTestId('episode-label')).toHaveText('S1:E2 The Relay Tower');
+    await waitForPlayback(page, 1);
+    expect(await page.evaluate(() => document.querySelector('video')!.currentSrc)).not.toBe(firstSrc);
+  });
+
+  test('journey: home → search → movie → play by touch, no horizontal scroll at 390 px', async ({ page }) => {
+    await page.goto('/');
+    await noHorizontalScroll(page);
+    await page.getByTestId('nav-search-tab').tap();
+    await expect(page).toHaveURL(/\/search$/);
+    await page.getByTestId('search-input').fill('lanterns');
+    await expect(page.getByTestId('results').getByTestId('poster-card')).toHaveCount(1);
+    await noHorizontalScroll(page);
+    await page.getByTestId('results').getByTestId('poster-card').tap();
+    await expect(page.getByTestId('title-page')).toBeVisible();
+    await noHorizontalScroll(page);
+    await page.getByTestId('play-button').tap();
+    await waitForPlayback(page, 1);
+    await noHorizontalScroll(page);
+    // The bottom tab bar is the mobile navigation; the desktop pill bar is hidden.
+    await page.goto('/');
+    await expect(page.getByTestId('nav-home-tab')).toBeVisible();
+    await expect(page.getByTestId('nav-home-pill')).toBeHidden();
   });
 });

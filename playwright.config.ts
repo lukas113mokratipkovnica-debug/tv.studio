@@ -1,8 +1,8 @@
 import { defineConfig, devices } from '@playwright/test';
 
 // Run through `npm run test:e2e`, which starts an isolated test instance (its own
-// database, ports, and a temporary administrator) and sets BASE_URL.
-const baseURL = process.env.BASE_URL ?? 'http://127.0.0.1:14173';
+// database, media, port, and random owner and moderator passwords) and sets BASE_URL.
+const baseURL = process.env.BASE_URL ?? 'http://127.0.0.1:18080';
 
 export default defineConfig({
   testDir: './tests/e2e',

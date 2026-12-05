@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // Runs the Playwright functional tests against an isolated test instance:
-//   - a fresh SQLite database under var/test/ (deleted afterwards),
-//   - the API on TEST_API_PORT (default 18080) and the production build served by
-//     `vite preview` on TEST_WEB_PORT (default 14173),
-//   - a temporary administrator with a random password that never touches Git.
+//   - a fresh SQLite database and media library under var/test/ (deleted afterwards),
+//   - the API on TEST_API_PORT (default 18080) serving the production build itself
+//     (WEB_ROOT), so the tests run under the real security headers and CSP,
+//   - random owner and moderator passwords, provisioned through the private console
+//     commands on standard input. They exist only in this process's environment.
 // Usage (from the repository root): npm run test:e2e [-- extra Playwright arguments]
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -14,20 +15,24 @@ import { loadEnv, repoRoot } from './lib-env.mjs';
 
 const base = loadEnv();
 const apiPort = Number(process.env.TEST_API_PORT || 18080);
-const webPort = Number(process.env.TEST_WEB_PORT || 14173);
 const runDir = join(repoRoot, 'var', 'test', `e2e-${Date.now()}`);
 const api = join(repoRoot, 'server', 'build', 'milf-studios-api');
 const demoBuild = join(repoRoot, 'var', 'demo-build');
-const adminUser = `e2e-admin-${randomBytes(3).toString('hex')}`;
-const adminPassword = randomBytes(18).toString('base64url');
+const ownerPassword = `own-${randomBytes(18).toString('base64url')}`;
+const moderatorPassword = `mod-${randomBytes(18).toString('base64url')}`;
+// A fictional HTTPS origin that the browser tests serve with request interception, used
+// to check owner-supplied remote sources under the Content Security Policy.
+const remoteOrigin = 'https://media.e2e.test';
 
 const env = {
   ...base,
   DATABASE_PATH: join(runDir, 'test.sqlite3'),
+  MEDIA_ROOT: join(runDir, 'media'),
   API_PORT: String(apiPort),
-  PREVIEW_PORT: String(webPort),
   APP_ENV: 'development',
-  APP_PUBLIC_URL: `http://127.0.0.1:${webPort}`,
+  APP_PUBLIC_URL: `http://127.0.0.1:${apiPort}`,
+  WEB_ROOT: join(repoRoot, 'dist'),
+  MEDIA_ALLOWED_ORIGINS: remoteOrigin,
   BIND_ADDRESS: '127.0.0.1',
   TRUST_PROXY: 'true',
   LOG_LEVEL: 'warn',
@@ -76,17 +81,16 @@ try {
   console.log(`Preparing the isolated test database in ${runDir}`);
   run(api, ['migrate']);
   for (const id of readdirSync(demoBuild)) run(api, ['import', join(demoBuild, id)], { stdio: 'ignore' });
-  run(api, ['create-admin', '--username', adminUser, '--password-stdin'], {
-    input: `${adminPassword}\n`,
+  run(api, ['set-owner-password', '--password-stdin'], { input: `${ownerPassword}\n`, stdio: ['pipe', 'ignore', 'inherit'] });
+  run(api, ['set-moderator-password', '--password-stdin'], {
+    input: `${moderatorPassword}\n`,
     stdio: ['pipe', 'ignore', 'inherit'],
   });
 
   const apiProcess = spawn(api, ['serve'], { cwd: repoRoot, env, stdio: 'inherit' });
   children.push(apiProcess);
   await waitFor(`http://127.0.0.1:${apiPort}/api/health`, 'Test API');
-  const preview = spawn(join(repoRoot, 'node_modules', '.bin', 'vite'), ['preview'], { cwd: repoRoot, env, stdio: 'ignore' });
-  children.push(preview);
-  await waitFor(`http://127.0.0.1:${webPort}/`, 'Test web server');
+  await waitFor(`http://127.0.0.1:${apiPort}/`, 'Test web app');
 
   const result = spawnSync(
     join(repoRoot, 'node_modules', '.bin', 'playwright'),
@@ -96,10 +100,13 @@ try {
       stdio: 'inherit',
       env: {
         ...process.env,
-        BASE_URL: `http://127.0.0.1:${webPort}`,
-        API_URL: `http://127.0.0.1:${apiPort}`,
-        E2E_ADMIN_USER: adminUser,
-        E2E_ADMIN_PASSWORD: adminPassword,
+        BASE_URL: `http://127.0.0.1:${apiPort}`,
+        E2E_OWNER_PASSWORD: ownerPassword,
+        E2E_MODERATOR_PASSWORD: moderatorPassword,
+        E2E_REMOTE_ORIGIN: remoteOrigin,
+        E2E_API_BIN: api,
+        E2E_DATABASE_PATH: env.DATABASE_PATH,
+        E2E_MEDIA_ROOT: env.MEDIA_ROOT,
       },
     },
   );

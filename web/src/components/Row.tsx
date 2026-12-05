@@ -1,9 +1,13 @@
 import { useRef, type KeyboardEvent, type ReactNode } from 'react';
 
+import { Icon } from './Icon';
+
 interface Props {
   id: string;
   title: string;
   children: ReactNode;
+  variant?: 'poster' | 'landscape';
+  action?: ReactNode;
 }
 
 /**
@@ -11,7 +15,7 @@ interface Props {
  * with the Left/Right arrow keys (Home/End jump to the ends); mouse users can also use
  * the arrow buttons.
  */
-export function Row({ id, title, children }: Props) {
+export function Row({ id, title, children, variant = 'poster', action }: Props) {
   const trackRef = useRef<HTMLDivElement>(null);
   const headingId = `row-${id}`;
 
@@ -41,21 +45,18 @@ export function Row({ id, title, children }: Props) {
   };
 
   return (
-    <section className="row" aria-labelledby={headingId} data-testid={`row-${id}`}>
+    <section className={`row row--${variant}`} aria-labelledby={headingId} data-testid={`row-${id}`}>
       <div className="row__header">
         <h2 className="row__title" id={headingId}>
           {title}
         </h2>
         <div className="row__controls">
+          {action}
           <button type="button" className="icon-button" onClick={() => scrollBy(-1)} aria-label={`Scroll ${title} left`}>
-            <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20">
-              <path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-            </svg>
+            <Icon name="chevronLeft" size={20} />
           </button>
           <button type="button" className="icon-button" onClick={() => scrollBy(1)} aria-label={`Scroll ${title} right`}>
-            <svg aria-hidden="true" viewBox="0 0 24 24" width="20" height="20">
-              <path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-            </svg>
+            <Icon name="chevronRight" size={20} />
           </button>
         </div>
       </div>

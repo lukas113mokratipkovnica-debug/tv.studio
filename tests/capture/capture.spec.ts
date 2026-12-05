@@ -9,7 +9,7 @@ import { openPrivatePanel } from './panel';
 // fixed, throttled conditions. Output: docs/screenshots/<CAPTURE_LABEL>/.
 const label = process.env.CAPTURE_LABEL ?? 'current';
 const out = join(process.cwd(), 'docs', 'screenshots', label);
-const base = process.env.BASE_URL ?? 'http://127.0.0.1:14173';
+const base = process.env.BASE_URL ?? 'http://127.0.0.1:18080';
 mkdirSync(out, { recursive: true });
 
 const SERIES = 'northbound-signal';
@@ -19,6 +19,18 @@ const viewports = {
   '390': { ...devices['iPhone 13'], viewport: { width: 390, height: 844 } },
   '1440': { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 },
 } as const;
+
+/** Waits for playback past `seconds`, pressing the big play button if autoplay was blocked. */
+async function playPast(page: Page, seconds: number) {
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    if (await page.evaluate((s) => (document.querySelector('video')?.currentTime ?? 0) > s, seconds)) return;
+    const tap = page.getByTestId('tap-to-play');
+    if (await tap.isVisible().catch(() => false)) await tap.click().catch(() => {});
+    await page.waitForTimeout(250);
+  }
+  throw new Error(`Video did not play past ${seconds}s`);
+}
 
 async function settle(page: Page) {
   await page.waitForLoadState('networkidle').catch(() => {});
@@ -31,7 +43,7 @@ async function capturePublic(browser: Browser, width: keyof typeof viewports) {
   const page = await context.newPage();
   // Seed a resume point so Continue Watching is visible.
   await page.goto(`${base}/watch/${MOVIE}`);
-  await page.waitForFunction(() => (document.querySelector('video')?.currentTime ?? 0) > 3, null, { timeout: 30_000 });
+  await playPast(page, 6);
   await page.goto(`${base}/`);
   await settle(page);
   await page.screenshot({ path: join(out, `home-${width}.png`) });
@@ -41,7 +53,7 @@ async function capturePublic(browser: Browser, width: keyof typeof viewports) {
   await page.screenshot({ path: join(out, `title-${width}.png`) });
   await page.screenshot({ path: join(out, `title-${width}-full.png`), fullPage: true });
   await page.goto(`${base}/watch/${SERIES}?episode=northbound-signal-s01e01`);
-  await page.waitForFunction(() => (document.querySelector('video')?.currentTime ?? 0) > 2, null, { timeout: 30_000 });
+  await playPast(page, 2);
   await page.mouse.move(200, 200);
   await page.waitForTimeout(300);
   await page.screenshot({ path: join(out, `player-${width}.png`) });

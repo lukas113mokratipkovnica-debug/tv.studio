@@ -10,7 +10,7 @@ export default defineConfig({
   timeout: 180_000,
   reporter: [['list']],
   use: {
-    baseURL: process.env.BASE_URL ?? 'http://127.0.0.1:14173',
+    baseURL: process.env.BASE_URL ?? 'http://127.0.0.1:18080',
     trace: 'off',
     locale: 'en-US',
     timezoneId: 'UTC',

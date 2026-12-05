@@ -1,6 +1,6 @@
 import { useId, useState } from 'react';
 
-import type { AdminStats } from '../api';
+import type { Stats } from './client';
 import { formatBucket, formatHours, formatInteger } from '../lib/format';
 
 const WIDTH = 720;
@@ -23,7 +23,7 @@ function formatDuration(seconds: number): string {
 }
 
 /** Single-series bar chart of watch time per hour (24 hours) or per day (7/30 days). */
-export function WatchTimeChart({ stats }: { stats: AdminStats }) {
+export function WatchTimeChart({ stats }: { stats: Stats }) {
   const [hover, setHover] = useState<number | null>(null);
   const [showTable, setShowTable] = useState(false);
   const titleId = useId();
@@ -102,7 +102,7 @@ export function WatchTimeChart({ stats }: { stats: AdminStats }) {
           <div
             className="chart__tooltip"
             role="status"
-            style={{ left: `${((PAD.left + hover * slot + slot / 2) / WIDTH) * 100}%` }}
+            style={{ left: `${Math.min(88, Math.max(12, ((PAD.left + hover * slot + slot / 2) / WIDTH) * 100))}%` }}
           >
             <strong>{formatBucket(series[hover].start, stats.bucket)}</strong>
             <span>{formatDuration(series[hover].seconds)} watched</span>

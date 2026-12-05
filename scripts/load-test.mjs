@@ -176,7 +176,7 @@ function scenarioA(cookie, titleIds) {
           body: JSON.stringify({ type, playbackId, viewerId, titleId: 'the-glass-harbor' }),
         });
       } else {
-        result = await timed(`${BASE}/api/admin/stats?range=${pick(['24h', '7d', '30d'])}`, { headers: { Cookie: cookie } });
+        result = await timed(`${BASE}/api/owner/stats?range=${pick(['24h', '7d', '30d'])}`, { headers: { Cookie: cookie } });
       }
       record(result.ok, result.ms);
     }
@@ -282,7 +282,7 @@ try {
   runSync(['migrate']);
   for (const id of readdirSync(demoBuild)) runSync(['import', join(demoBuild, id)]);
   const password = randomBytes(18).toString('base64url');
-  runSync(['create-admin', '--username', 'load-admin', '--password-stdin'], `${password}\n`);
+  runSync(['set-owner-password', '--password-stdin'], `${password}\n`);
 
   const server = spawn(api, ['serve'], { cwd: repoRoot, env, stdio: 'inherit' });
   children.push(server);
@@ -293,13 +293,13 @@ try {
       await sleep(100);
     }
   }
-  const signIn = await fetch(`${BASE}/api/admin/sign-in`, {
+  const signIn = await fetch(`${BASE}/api/private/sign-in`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ username: 'load-admin', password }),
+    body: JSON.stringify({ password }),
   });
   const cookie = (signIn.headers.get('set-cookie') ?? '').split(';')[0];
-  if (!signIn.ok || !cookie) throw new Error('Load-test administrator could not sign in.');
+  if (!signIn.ok || !cookie) throw new Error('The load-test owner session could not sign in.');
   const titleIds = (await (await fetch(`${BASE}/api/catalog/titles?limit=100`)).json()).items.map((t) => t.id);
 
   const report = {
