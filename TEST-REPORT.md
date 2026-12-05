@@ -5,6 +5,46 @@ the Claude Code cloud workspace (Linux, Chromium 1.63 build) against **isolated 
 instances**: a temporary database and media folder under `var/test/`, and random owner and
 moderator passwords that exist only in the test process's memory.
 
+## Final launch check (2026-12-05)
+
+Tested commit: the commit that adds this section (parent `238d704`), branch
+`claude/milf-studios-cloud-setup-ld698x`. Production image built from the committed
+`Dockerfile` (in this workspace only, a scratch copy also trusts the workspace's HTTPS
+proxy CA for `npm ci`), started with its own entrypoint (`milf-studios-api serve`).
+
+| Check | Result |
+|---|---|
+| C++ unit tests | **38 passed** (local and inside the Docker build) |
+| Playwright, local isolated instance (`npm test`) | **77 passed**, 0 failed, 2 skipped by design |
+| Playwright against the production container | **75 passed**, 0 failed, 2 skipped by design; 2 tests excluded because they drive the host console against a local database (both pass locally) |
+| Container: health, home, API, deep links, 404s, CSP, first-start demo import (`PORT=10000`, fresh disk) | **21/21 passed** (`scripts/verify-container.sh`) |
+| Listens on `0.0.0.0:$PORT` | Pass: `/proc/net/tcp` shows `00000000:2711` (0.0.0.0:10001), log `listening on http://0.0.0.0:10001 (production)` |
+| Restart persistence | Pass: owner password, catalog edit, deletion, analytics, movie and both episode HLS playlists (HTTP 200 before and after) |
+| Viewer journeys | Pass: Watch Movie (the home button reads "Watch Movie"; testid `watch-now`), time advances, captions, seek, resume after refresh, episode switch with a different source, up-next, missing source → Try Again, stalled media, unavailable title; 1 movie and 2 distinct episodes played |
+| Intro, footer credits, hidden F, owner/moderator panels, server-side denial, sign-out, revocation | Pass (desktop Chromium + iPhone 13 profile on Chromium) |
+| WebKit (desktop and mobile Safari engine) | **Not run**: WebKit is not installed and browser downloads are not permitted here. Repeat with `npx playwright install webkit && MOBILE_BROWSER=webkit npm run test:e2e`. |
+| Public HTTPS URL | **None**: no Render deployment of this commit is visible (no GitHub deployments or commit statuses), and opening a public tunnel from this workspace was refused by its safety controls. |
+
+**Bug found and fixed:** under the load test, a transient `database is locked` (the catalog
+check's write starved by thousands of writes per second) ended the daily scheduler thread
+for good. The scheduler now logs a warning, waits 60 s, reopens the database and resumes;
+the catch-up logic re-runs a slot that failed before it was recorded. Regression test:
+`scheduler_survives_errors_and_stops_promptly`. Rerun under the same load: three retries
+logged during saturation, scheduler still running, HTTP errors 0%.
+
+**Load test, local isolated instance** (`npm run load-test`, 60 s per level, this workspace's
+shared CPU, API and load generator on the same machine; not a production measurement):
+
+| Scenario | 10 users | 25 users | 50 users | 100 users |
+|---|---|---|---|---|
+| A, API browsing mix: req/s, p95 | 2,666, 8.2 ms | 2,323, 21.4 ms | 2,438, 36.5 ms | 2,085, 77.9 ms |
+| B, HLS viewers: segments/s, MB/s, p95 | 4.4, 0.73, 2.3 ms | 9.9, 1.63, 1.8 ms | 19.7, 3.12, 2.0 ms | 38.9, 6.24, 2.7 ms |
+
+Errors 0% at every level; API memory 55 to 123 MB. Production capacity on Render Starter
+(0.5 CPU, 512 MB) will be lower and is unmeasured: its network, disk and CPU limits apply,
+and video bandwidth (about 6 MB/s for 100 simultaneous viewers of the demo bitrate) is the
+first limit to watch.
+
 ## Summary (latest run: first-visit intro, footer credits, Render plug-and-play)
 
 | Check | Result |

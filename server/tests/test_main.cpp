@@ -7,6 +7,8 @@
 #include <iostream>
 #include <string>
 #include <vector>
+#include <thread>
+#include <unistd.h>
 
 #include "analytics.hpp"
 #include "audit.hpp"
@@ -990,6 +992,32 @@ TEST(discovered_episodes_stay_drafts_until_checked) {
   const auto home = catalog_home(*f.t.db, now_ms());
   EXPECT_EQ(home["newEpisodes"].size(), size_t(1));
   EXPECT_EQ(home["newEpisodes"][0]["id"].get<std::string>(), episode_id);
+}
+
+TEST(scheduler_survives_errors_and_stops_promptly) {
+  // A database that cannot be opened (its folder is a file) makes every attempt fail; the
+  // scheduler must keep running and retry instead of ending, and stop() must not wait out
+  // the 60-second retry delay.
+  const auto dir = fs::temp_directory_path() / ("milf-sched-" + std::to_string(::getpid()));
+  fs::create_directories(dir);
+  { std::ofstream(dir / "not-a-folder") << "x"; }
+  Config config = test_config();
+  config.database_path = dir / "not-a-folder" / "db.sqlite3";
+  DiscoveryService service(config, [](const std::string&, const std::string&) { return FetchResponse{}; });
+  milf::log::set_level("error");
+  {
+    DiscoveryScheduler scheduler(service, config);
+    scheduler.start();
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    EXPECT(service.scheduler_active.load());
+    const auto started = std::chrono::steady_clock::now();
+    scheduler.stop();
+    EXPECT(std::chrono::steady_clock::now() - started < std::chrono::seconds(5));
+  }
+  milf::log::set_level("warn");
+  EXPECT(!service.scheduler_active.load());
+  std::error_code ec;
+  fs::remove_all(dir, ec);
 }
 
 int main() {

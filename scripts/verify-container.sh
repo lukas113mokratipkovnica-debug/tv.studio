@@ -4,6 +4,8 @@
 # Usage (repository root, Docker running): ./scripts/verify-container.sh
 #   IMAGE=milf-studios:verify  skip the build when the image already exists (SKIP_BUILD=1)
 #   DOCKERFILE=path            build from another Dockerfile (default ./Dockerfile)
+#   E2E_SPECS="tests/e2e/…"    also run these Playwright specs against the container
+#   E2E_GREP_INVERT=regex      skip tests that need the host console (they use a local database)
 # The owner password is random, read from a private temp file, and never printed.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -73,7 +75,7 @@ docker exec "$NAME" milf-studios-api access-status | grep -q "Owner password:   
 if [ -n "${E2E_SPECS:-}" ]; then
   echo "== Playwright specs against the container: $E2E_SPECS"
   (cd "$ROOT" && BASE_URL="$B" E2E_OWNER_PASSWORD="$(cat "$SECRET")" E2E_MODERATOR_PASSWORD="$(cat "$MODSECRET")" E2E_MEDIA_ROOT="$DATA/media" \
-    npx playwright test $E2E_SPECS --trace off) && ok "e2e specs against the container" || bad "e2e specs against the container"
+    npx playwright test $E2E_SPECS --trace off ${E2E_GREP_INVERT:+--grep-invert "$E2E_GREP_INVERT"}) && ok "e2e specs against the container" || bad "e2e specs against the container"
 fi
 
 echo "== Browser checks, first run"

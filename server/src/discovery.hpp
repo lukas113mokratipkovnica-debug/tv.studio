@@ -166,9 +166,11 @@ class DiscoveryScheduler {
   ~DiscoveryScheduler() { stop(); }
   void start();
   void stop();
+  static constexpr std::int64_t kRetryDelayMs = 60 * 1000;
 
  private:
   void loop();
+  void run_schedule();
   DiscoveryService& service_;
   const Config& config_;
   std::thread thread_;

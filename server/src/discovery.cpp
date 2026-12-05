@@ -1742,9 +1742,27 @@ void DiscoveryScheduler::stop() {
 }
 
 void DiscoveryScheduler::loop() {
-  try {
+  service_.scheduler_active = true;
+  // A transient error (for example "database is locked" while the server is busy) must
+  // never end the schedule: log it, wait, reopen the database and carry on. The catch-up
+  // check below then re-runs a slot that failed before its run was recorded; a slot whose
+  // run was recorded is never run twice.
+  for (;;) {
+    try {
+      run_schedule();
+      break;  // Only returns when stopping.
+    } catch (const std::exception& error) {
+      log::warn(std::string("Daily catalog check scheduler error; retrying in 60 s: ") + error.what());
+      std::unique_lock<std::mutex> lock(mutex_);
+      if (wake_.wait_for(lock, std::chrono::milliseconds(kRetryDelayMs), [this] { return stopping_; })) break;
+    }
+  }
+  service_.scheduler_active = false;
+}
+
+void DiscoveryScheduler::run_schedule() {
+  {
     Database db(config_.database_path);
-    service_.scheduler_active = true;
     const auto& tz = config_.discovery_timezone;
     const int hour = config_.discovery_hour, minute = config_.discovery_minute;
     auto paused = [&db] {
@@ -1789,9 +1807,6 @@ void DiscoveryScheduler::loop() {
       lock.unlock();
       run_once("scheduled time");
     }
-  } catch (const std::exception& error) {
-    service_.scheduler_active = false;
-    log::error(std::string("Daily catalog check scheduler stopped: ") + error.what());
   }
 }
 
