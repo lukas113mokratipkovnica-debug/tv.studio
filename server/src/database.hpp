@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -72,6 +73,11 @@ class Database {
 };
 
 // BEGIN IMMEDIATE ... COMMIT, rolled back automatically unless commit() was called.
+//
+// Write transactions in this process are serialized with a mutex before BEGIN IMMEDIATE.
+// SQLite allows one writer at a time anyway; queueing on the mutex wakes the next writer
+// as soon as the previous one commits, whereas SQLite's busy handler makes waiting
+// writers sleep in fixed steps (which, under load, wasted time and capped throughput).
 class Transaction {
  public:
   explicit Transaction(Database& db);
@@ -81,6 +87,7 @@ class Transaction {
   void commit();
 
  private:
+  std::unique_lock<std::mutex> lock_;
   Database& db_;
   bool done_ = false;
 };
@@ -88,5 +95,12 @@ class Transaction {
 // One connection per worker thread (SQLite connections must not be shared across
 // threads without serialization). WAL mode lets readers run concurrently.
 Database& thread_database(const std::filesystem::path& path);
+
+// Copies the write-ahead log back into the database file and truncates it. Under a
+// steady stream of overlapping readers SQLite's automatic PASSIVE checkpoint can
+// never reset the log, so it grows without bound and every read gets slower. The API
+// server calls this periodically from a maintenance thread. Returns true when the log
+// was fully checkpointed and truncated.
+bool checkpoint_wal(Database& db);
 
 }  // namespace milf

@@ -16,3 +16,6 @@ node_modules/
 /test-results/
 /playwright-report/
 /blob-report/
+
+# Your own media to import (large files stay out of Git)
+/imports/

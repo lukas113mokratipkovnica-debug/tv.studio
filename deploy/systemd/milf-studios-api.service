@@ -1,0 +1,33 @@
+# systemd service for the MILF Studios API.
+# Install: sudo cp deploy/systemd/milf-studios-api.service /etc/systemd/system/
+#          sudo systemctl daemon-reload && sudo systemctl enable --now milf-studios-api
+[Unit]
+Description=MILF Studios API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=milf
+Group=milf
+WorkingDirectory=/opt/milf-studios
+# Settings are read from /opt/milf-studios/.env (copied from .env.production.example).
+ExecStart=/opt/milf-studios/server/build/milf-studios-api serve
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65536
+
+# Hardening: the service can write only to its data folder.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/milf-studios
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

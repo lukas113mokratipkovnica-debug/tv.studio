@@ -325,6 +325,34 @@ TEST(splits_watch_time_into_hour_and_day_buckets) {
   EXPECT_EQ(monthly["secondsWatched"].get<int>(), 60);
 }
 
+TEST(hourly_rollup_matches_raw_sessions_and_watch_time) {
+  TempDb t;
+  seed_catalog(*t.db);
+  AnalyticsService a;
+  // Two sessions that cross an hour boundary, plus a repeated start that must not count.
+  const std::int64_t start = T0 + 3600'000 - 45'000;
+  auto first = event(PlaybackEventType::start, "playback-r001");
+  auto second = event(PlaybackEventType::start, "playback-r002");
+  a.record(*t.db, first, start);
+  a.record(*t.db, first, start + 1'000);
+  a.record(*t.db, second, start + 2'000);
+  a.record(*t.db, event(PlaybackEventType::heartbeat, "playback-r001"), start + 80'000);
+  a.record(*t.db, event(PlaybackEventType::end, "playback-r002"), start + 70'000);
+  auto scalar = [&](const char* sql) {
+    auto q = t.db->prepare(sql);
+    q.step();
+    return q.int64(0);
+  };
+  EXPECT_EQ(scalar("SELECT SUM(starts) FROM title_hourly;"), scalar("SELECT COUNT(*) FROM playback_sessions;"));
+  EXPECT_EQ(scalar("SELECT SUM(watched_ms) FROM title_hourly;"), scalar("SELECT SUM(watched_ms) FROM watch_time;"));
+  EXPECT_EQ(scalar("SELECT COUNT(DISTINCT hour_start) FROM title_hourly;"), 2);
+  const auto stats = a.stats(*t.db, "24h", start + 90'000);
+  EXPECT_EQ(stats["playbackStarts"].get<int>(), 2);
+  // r001: 1 s credited by the repeated start + 79 s by the heartbeat; r002: 68 s.
+  EXPECT_EQ(stats["secondsWatched"].get<int>(), (1'000 + 79'000 + 68'000) / 1000);
+  EXPECT_EQ(stats["topTitles"][0]["playbackStarts"].get<int>(), 2);
+}
+
 TEST(deduplicates_playback_errors_and_reports_zero_state) {
   TempDb t;
   seed_catalog(*t.db);

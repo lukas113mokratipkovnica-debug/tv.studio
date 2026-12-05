@@ -21,7 +21,8 @@
     "load-test": "node scripts/load-test.mjs",
     "admin:create": "./server/build/milf-studios-api create-admin",
     "import": "./server/build/milf-studios-api import",
-    "migrate": "./server/build/milf-studios-api migrate"
+    "migrate": "./server/build/milf-studios-api migrate",
+    "screenshot": "node scripts/screenshot.mjs"
   },
   "dependencies": {
     "hls.js": "1.7.4",

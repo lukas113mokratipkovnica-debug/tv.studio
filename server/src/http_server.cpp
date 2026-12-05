@@ -4,6 +4,9 @@
 #include <pthread.h>
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <string_view>
 #include <thread>
 
@@ -384,7 +387,33 @@ int run_server(const Config& config) {
             " (" + config.app_env + ")");
   log::info("Database: " + config.database_path.string());
   log::info("Media root: " + config.media_root.string());
+  // Maintenance: checkpoint the WAL every few seconds so it cannot grow without bound
+  // under continuous read traffic (see checkpoint_wal in database.hpp).
+  std::mutex maintenance_mutex;
+  std::condition_variable maintenance_wake;
+  bool stopping = false;
+  std::thread maintenance_thread([&]() {
+    try {
+      Database db(config.database_path);
+      std::unique_lock<std::mutex> lock(maintenance_mutex);
+      while (!maintenance_wake.wait_for(lock, std::chrono::seconds(5), [&] { return stopping; })) {
+        lock.unlock();
+        if (!checkpoint_wal(db)) log::warn("WAL checkpoint did not complete; will retry.");
+        lock.lock();
+      }
+      checkpoint_wal(db);
+    } catch (const std::exception& error) {
+      log::error(std::string("Maintenance thread stopped: ") + error.what());
+    }
+  });
+
   server.listen_after_bind();
+  {
+    std::lock_guard<std::mutex> lock(maintenance_mutex);
+    stopping = true;
+  }
+  maintenance_wake.notify_all();
+  maintenance_thread.join();
   signal_thread.join();
   log::info("Server stopped.");
   return 0;

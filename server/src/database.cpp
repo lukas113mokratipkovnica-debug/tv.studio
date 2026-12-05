@@ -96,6 +96,8 @@ Database::Database(const std::filesystem::path& path) {
   exec("PRAGMA journal_mode = WAL;");
   exec("PRAGMA synchronous = NORMAL;");
   exec("PRAGMA foreign_keys = ON;");
+  // Cap the size the WAL file is left at after a checkpoint (64 MiB).
+  exec("PRAGMA journal_size_limit = 67108864;");
 }
 
 Database::~Database() {
@@ -116,7 +118,14 @@ Statement Database::prepare(std::string_view sql) { return Statement(db_, sql); 
 std::int64_t Database::changes() const { return sqlite3_changes64(db_); }
 std::int64_t Database::last_insert_rowid() const { return sqlite3_last_insert_rowid(db_); }
 
-Transaction::Transaction(Database& db) : db_(db) { db_.exec("BEGIN IMMEDIATE;"); }
+namespace {
+std::mutex& write_mutex() {
+  static std::mutex m;
+  return m;
+}
+}  // namespace
+
+Transaction::Transaction(Database& db) : lock_(write_mutex()), db_(db) { db_.exec("BEGIN IMMEDIATE;"); }
 
 Transaction::~Transaction() {
   if (!done_) {
@@ -130,6 +139,17 @@ Transaction::~Transaction() {
 void Transaction::commit() {
   db_.exec("COMMIT;");
   done_ = true;
+  lock_.unlock();
+}
+
+bool checkpoint_wal(Database& db) {
+  // Hold the write mutex so in-process writers queue instead of hitting SQLITE_BUSY
+  // while the checkpoint waits (through the busy timeout) for readers to move on.
+  std::lock_guard<std::mutex> lock(write_mutex());
+  int log_frames = 0;
+  int checkpointed = 0;
+  const int rc = sqlite3_wal_checkpoint_v2(db.handle(), nullptr, SQLITE_CHECKPOINT_TRUNCATE, &log_frames, &checkpointed);
+  return rc == SQLITE_OK;
 }
 
 Database& thread_database(const std::filesystem::path& path) {

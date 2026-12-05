@@ -139,14 +139,21 @@ std::optional<AdminIdentity> AuthService::authenticate(Database& db, const std::
                                                        std::int64_t now) {
   if (session_token.empty() || session_token.size() > 128) return std::nullopt;
   const std::string token_hash = hash_token(session_token);
-  auto q = db.prepare(
-      "SELECT s.admin_id, a.username, s.csrf_token, s.last_seen_at, s.expires_at"
-      " FROM admin_sessions s JOIN admins a ON a.id = s.admin_id WHERE s.token_hash = ?1;");
-  q.bind(1, token_hash);
-  if (!q.step()) return std::nullopt;
-  AdminIdentity identity{q.int64(0), q.text(1), q.text(2), token_hash};
-  const std::int64_t last_seen = q.int64(3);
-  const std::int64_t expires_at = q.int64(4);
+  AdminIdentity identity;
+  std::int64_t last_seen = 0;
+  std::int64_t expires_at = 0;
+  {
+    // Finish the read before any write below: a write issued while this statement is
+    // still open would upgrade its read transaction and fail with SQLITE_BUSY under load.
+    auto q = db.prepare(
+        "SELECT s.admin_id, a.username, s.csrf_token, s.last_seen_at, s.expires_at"
+        " FROM admin_sessions s JOIN admins a ON a.id = s.admin_id WHERE s.token_hash = ?1;");
+    q.bind(1, token_hash);
+    if (!q.step()) return std::nullopt;
+    identity = AdminIdentity{q.int64(0), q.text(1), q.text(2), token_hash};
+    last_seen = q.int64(3);
+    expires_at = q.int64(4);
+  }
   const std::int64_t idle_ms = static_cast<std::int64_t>(config_.session_idle_minutes) * 60 * 1000;
   if (expires_at <= now || last_seen + idle_ms <= now) {
     sign_out(db, token_hash);

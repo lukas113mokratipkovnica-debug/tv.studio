@@ -122,6 +122,25 @@ CREATE TABLE playback_errors (
 );
 CREATE INDEX idx_playback_errors_time ON playback_errors(occurred_at);
 )SQL"},
+      {2, "add hourly per-title analytics rollup", R"SQL(
+-- One row per title per UTC hour. The dashboard reads only this table, so its cost
+-- depends on titles x hours in the range, not on the number of playback sessions.
+CREATE TABLE title_hourly (
+  hour_start INTEGER NOT NULL,
+  title_id TEXT NOT NULL,
+  starts INTEGER NOT NULL DEFAULT 0,
+  watched_ms INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (hour_start, title_id)
+) WITHOUT ROWID;
+
+INSERT INTO title_hourly (hour_start, title_id, starts, watched_ms)
+SELECT hour_start, title_id, SUM(starts), SUM(watched_ms) FROM (
+  SELECT started_at - (started_at % 3600000) AS hour_start, title_id, COUNT(*) AS starts, 0 AS watched_ms
+    FROM playback_sessions GROUP BY 1, 2
+  UNION ALL
+  SELECT hour_start, title_id, 0, SUM(watched_ms) FROM watch_time GROUP BY 1, 2
+) GROUP BY hour_start, title_id;
+)SQL"},
   };
   return list;
 }

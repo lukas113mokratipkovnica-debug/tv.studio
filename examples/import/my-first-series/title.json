@@ -1,0 +1,32 @@
+{
+  "id": "my-first-series",
+  "kind": "series",
+  "name": "My First Series",
+  "synopsis": "Replace this text with a short description of your show.",
+  "year": 2026,
+  "maturityRating": "TV-PG",
+  "genres": ["Comedy"],
+  "featured": false,
+  "poster": "poster.jpg",
+  "backdrop": "backdrop.jpg",
+  "hls": true,
+  "episodes": [
+    {
+      "id": "my-first-series-s01e01",
+      "season": 1,
+      "episode": 1,
+      "name": "Pilot",
+      "synopsis": "What happens in the first episode.",
+      "video": "s01e01.mp4",
+      "captions": [{ "file": "s01e01.en.vtt", "language": "en-US", "label": "English", "default": true }]
+    },
+    {
+      "id": "my-first-series-s01e02",
+      "season": 1,
+      "episode": 2,
+      "name": "The Second Episode",
+      "synopsis": "What happens in the second episode.",
+      "video": "s01e02.mp4"
+    }
+  ]
+}

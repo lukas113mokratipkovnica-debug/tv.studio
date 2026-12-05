@@ -52,6 +52,13 @@ void AnalyticsService::credit(Database& db, const std::string& session_id, const
         .bind(3, hour)
         .bind(4, slice_end - cursor)
         .run();
+    db.prepare(
+          "INSERT INTO title_hourly (hour_start, title_id, watched_ms) VALUES (?1, ?2, ?3)"
+          " ON CONFLICT(hour_start, title_id) DO UPDATE SET watched_ms = watched_ms + excluded.watched_ms;")
+        .bind(1, hour)
+        .bind(2, title_id)
+        .bind(3, slice_end - cursor)
+        .run();
     cursor = slice_end;
   }
   db.prepare("UPDATE playback_sessions SET watched_ms = watched_ms + ?1 WHERE id = ?2;")
@@ -104,6 +111,12 @@ EventOutcome AnalyticsService::record(Database& db, const PlaybackEvent& event, 
             .bind(3, event.title_id)
             .bind(4, event.episode_id)
             .bind(5, now)
+            .run();
+        db.prepare(
+              "INSERT INTO title_hourly (hour_start, title_id, starts) VALUES (?1, ?2, 1)"
+              " ON CONFLICT(hour_start, title_id) DO UPDATE SET starts = starts + 1;")
+            .bind(1, floor_to(now, kHourMs))
+            .bind(2, event.title_id)
             .run();
       } else {
         settle(true);  // A repeated start never counts as a second playback start.
@@ -166,7 +179,9 @@ nlohmann::json AnalyticsService::stats(Database& db, const std::string& range, s
   std::int64_t starts = 0;
   std::int64_t errors = 0;
   {
-    auto q = db.prepare("SELECT COUNT(*) FROM playback_sessions WHERE started_at >= ?1;");
+    // `from` is aligned to a UTC hour, so the hourly rollup counts exactly the starts
+    // with started_at >= from.
+    auto q = db.prepare("SELECT COALESCE(SUM(starts), 0) FROM title_hourly WHERE hour_start >= ?1;");
     q.bind(1, from);
     q.step();
     starts = q.int64(0);
@@ -182,7 +197,7 @@ nlohmann::json AnalyticsService::stats(Database& db, const std::string& range, s
   for (int i = 0; i < buckets; ++i) bucket_ms[from + i * unit] = 0;
   std::int64_t total_ms = 0;
   {
-    auto q = db.prepare("SELECT hour_start, SUM(watched_ms) FROM watch_time WHERE hour_start >= ?1 GROUP BY hour_start;");
+    auto q = db.prepare("SELECT hour_start, SUM(watched_ms) FROM title_hourly WHERE hour_start >= ?1 GROUP BY hour_start;");
     q.bind(1, from);
     while (q.step()) {
       const std::int64_t bucket = floor_to(q.int64(0), unit);
@@ -201,13 +216,10 @@ nlohmann::json AnalyticsService::stats(Database& db, const std::string& range, s
   nlohmann::json top = nlohmann::json::array();
   {
     auto q = db.prepare(
-        "SELECT x.title_id, COALESCE(t.name, x.title_id), COALESCE(t.kind, ''), SUM(x.ms), SUM(x.starts)"
-        " FROM ("
-        "   SELECT title_id, SUM(watched_ms) AS ms, 0 AS starts FROM watch_time WHERE hour_start >= ?1 GROUP BY title_id"
-        "   UNION ALL"
-        "   SELECT title_id, 0 AS ms, COUNT(*) AS starts FROM playback_sessions WHERE started_at >= ?1 GROUP BY title_id"
-        " ) x LEFT JOIN titles t ON t.id = x.title_id"
-        " GROUP BY x.title_id ORDER BY SUM(x.ms) DESC, SUM(x.starts) DESC, 2 ASC LIMIT 10;");
+        "SELECT h.title_id, COALESCE(t.name, h.title_id), COALESCE(t.kind, ''), SUM(h.watched_ms), SUM(h.starts)"
+        " FROM title_hourly h LEFT JOIN titles t ON t.id = h.title_id"
+        " WHERE h.hour_start >= ?1"
+        " GROUP BY h.title_id ORDER BY SUM(h.watched_ms) DESC, SUM(h.starts) DESC, 2 ASC LIMIT 10;");
     q.bind(1, from);
     while (q.step()) {
       top.push_back({{"titleId", q.text(0)},

@@ -1,0 +1,15 @@
+{
+  "id": "my-first-movie",
+  "kind": "movie",
+  "name": "My First Movie",
+  "synopsis": "Replace this text with a one- or two-sentence description of your movie.",
+  "year": 2026,
+  "maturityRating": "PG",
+  "genres": ["Drama"],
+  "featured": false,
+  "poster": "poster.jpg",
+  "backdrop": "backdrop.jpg",
+  "video": "video.mp4",
+  "hls": true,
+  "captions": [{ "file": "captions.en.vtt", "language": "en-US", "label": "English", "default": true }]
+}
