@@ -80,9 +80,15 @@ std::vector<std::string> genres_for(Database& db, const std::string& title_id) {
 
 constexpr const char* kSummaryColumns =
     "t.id, t.kind, t.name, t.synopsis, t.year, t.maturity_rating, t.runtime_seconds, t.featured,"
-    " (SELECT COUNT(DISTINCT season_number) FROM episodes e WHERE e.title_id = t.id),"
-    " (SELECT COUNT(*) FROM episodes e WHERE e.title_id = t.id),"
-    " t.status, t.poster_mode, t.poster_url, t.backdrop_mode, t.backdrop_url, t.artwork_version";
+    " (SELECT COUNT(DISTINCT season_number) FROM episodes e WHERE e.title_id = t.id AND e.status = 'published'),"
+    " (SELECT COUNT(*) FROM episodes e WHERE e.title_id = t.id AND e.status = 'published'),"
+    " t.status, t.poster_mode, t.poster_url, t.backdrop_mode, t.backdrop_url, t.artwork_version, t.published_at";
+
+// A title can be played: a movie has a source; a series has a published episode with one.
+constexpr const char* kPlayable =
+    "(CASE t.kind WHEN 'movie' THEN EXISTS (SELECT 1 FROM media_sources m WHERE m.title_id = t.id AND"
+    " m.episode_id IS NULL) ELSE EXISTS (SELECT 1 FROM episodes e JOIN media_sources m ON m.episode_id = e.id"
+    " WHERE e.title_id = t.id AND e.status = 'published') END)";
 
 // Public queries only ever see published titles.
 constexpr const char* kPublished = "t.status = 'published'";
@@ -99,7 +105,8 @@ json summary_from_row(Database& db, const Statement& q) {
             {"featured", q.int64(7) != 0},
             {"genres", genres_for(db, id)},
             {"poster", artwork(id, "poster", q.text(11), q.text(12), q.int64(15))},
-            {"backdrop", artwork(id, "backdrop", q.text(13), q.text(14), q.int64(15))}};
+            {"backdrop", artwork(id, "backdrop", q.text(13), q.text(14), q.int64(15))},
+            {"publishedAt", q.is_null(16) ? json(nullptr) : json(q.int64(16))}};
   if (kind == "movie") {
     j["runtimeMinutes"] = q.is_null(6) ? 0 : (q.int64(6) + 59) / 60;
     j["runtimeSeconds"] = q.is_null(6) ? 0 : q.int64(6);
@@ -119,6 +126,42 @@ std::string like_pattern(const std::string& text) {
   return out + "%";
 }
 
+constexpr std::int64_t kRecentWindowMs = 90LL * 24 * 3600 * 1000;
+// An episode counts as new when it was published at least an hour after its series.
+constexpr std::int64_t kNewEpisodeGapMs = 3600LL * 1000;
+
+// New Episodes: playable episodes of published series that arrived after the series
+// itself, newest first, last 90 days.
+json new_episodes(Database& db, std::int64_t now) {
+  json out = json::array();
+  auto q = db.prepare(
+      "SELECT e.id, e.title_id, t.name, e.season_number, e.episode_number, e.name, e.runtime_seconds, e.has_still,"
+      " e.published_at, t.backdrop_mode, t.backdrop_url, t.artwork_version"
+      " FROM episodes e JOIN titles t ON t.id = e.title_id"
+      " WHERE t.status = 'published' AND e.status = 'published' AND e.published_at IS NOT NULL"
+      " AND e.published_at >= ?1 AND e.published_at >= COALESCE(t.published_at, 0) + ?2"
+      " AND EXISTS (SELECT 1 FROM media_sources m WHERE m.episode_id = e.id)"
+      " ORDER BY e.published_at DESC, e.season_number DESC, e.episode_number DESC LIMIT 20;");
+  q.bind(1, now - kRecentWindowMs).bind(2, kNewEpisodeGapMs);
+  while (q.step()) {
+    const std::string title_id = q.text(1);
+    const std::string episode_id = q.text(0);
+    json still_image = q.int64(7) != 0 ? still(title_id, episode_id, q.int64(11))
+                                       : artwork(title_id, "backdrop", q.text(9), q.text(10), q.int64(11));
+    out.push_back({{"titleId", title_id},
+                   {"titleName", q.text(2)},
+                   {"id", episode_id},
+                   {"season", q.int64(3)},
+                   {"episode", q.int64(4)},
+                   {"name", q.text(5)},
+                   {"runtimeMinutes", (q.int64(6) + 59) / 60},
+                   {"runtimeSeconds", q.int64(6)},
+                   {"still", still_image},
+                   {"publishedAt", q.int64(8)}});
+  }
+  return out;
+}
+
 json list_kind(Database& db, const std::string& kind, int limit) {
   json items = json::array();
   auto q = db.prepare(std::string("SELECT ") + kSummaryColumns +
@@ -130,18 +173,30 @@ json list_kind(Database& db, const std::string& kind, int limit) {
 }
 }  // namespace
 
-json catalog_home(Database& db) {
+json catalog_home(Database& db, std::int64_t now) {
   json featured = nullptr;
   {
-    auto q = db.prepare(std::string("SELECT ") + kSummaryColumns +
-                        " FROM titles t WHERE " + kPublished +
-                        " ORDER BY t.featured DESC, t.updated_at DESC, t.name LIMIT 1;");
+    // The hero always offers something that plays.
+    auto q = db.prepare(std::string("SELECT ") + kSummaryColumns + " FROM titles t WHERE " + kPublished + " AND " +
+                        kPlayable + " ORDER BY t.featured DESC, t.published_at DESC, t.name LIMIT 1;");
     if (q.step()) featured = summary_from_row(db, q);
   }
+  // Recently Added: playable titles by publication date, newest first, last 90 days.
+  json recent = json::array();
+  {
+    auto q = db.prepare(std::string("SELECT ") + kSummaryColumns + " FROM titles t WHERE " + kPublished + " AND " +
+                        kPlayable +
+                        " AND t.published_at IS NOT NULL AND t.published_at >= ?1"
+                        " ORDER BY t.published_at DESC, t.name LIMIT 20;");
+    q.bind(1, now - kRecentWindowMs);
+    while (q.step()) recent.push_back(summary_from_row(db, q));
+  }
   return {{"featured", featured},
+          {"recentlyAdded", recent},
+          {"newEpisodes", new_episodes(db, now)},
           {"rows",
-           json::array({{{"id", "movies"}, {"name", "Movies"}, {"titles", list_kind(db, "movie", 24)}},
-                        {{"id", "tv-shows"}, {"name", "TV Shows"}, {"titles", list_kind(db, "series", 24)}}})}};
+           json::array({{{"id", "movies"}, {"name", "Films"}, {"titles", list_kind(db, "movie", 24)}},
+                        {{"id", "tv-shows"}, {"name", "Series"}, {"titles", list_kind(db, "series", 24)}}})}};
 }
 
 json catalog_list(Database& db, const TitleQuery& query) {
@@ -158,7 +213,7 @@ json catalog_list(Database& db, const TitleQuery& query) {
     const auto p = param(pattern);
     where += " AND (t.name LIKE " + p + " ESCAPE '\\' OR t.synopsis LIKE " + p +
              " ESCAPE '\\' OR EXISTS (SELECT 1 FROM title_genres g WHERE g.title_id = t.id AND g.genre LIKE " + p +
-             " ESCAPE '\\') OR EXISTS (SELECT 1 FROM episodes e WHERE e.title_id = t.id AND e.name LIKE " + p +
+             " ESCAPE '\\') OR EXISTS (SELECT 1 FROM episodes e WHERE e.title_id = t.id AND e.status = 'published' AND e.name LIKE " + p +
              " ESCAPE '\\'))";
     name_rank = "(t.name LIKE " + p + " ESCAPE '\\')";
   }
@@ -170,7 +225,7 @@ json catalog_list(Database& db, const TitleQuery& query) {
 
   std::string order = " ORDER BY ";
   if (!name_rank.empty()) order += name_rank + " DESC, ";
-  if (query.sort == "newest") order += "t.created_at DESC, t.name";
+  if (query.sort == "newest") order += "COALESCE(t.published_at, t.created_at) DESC, t.name";
   else if (query.sort == "year") order += "t.year DESC, t.name";
   else order += "t.name COLLATE NOCASE";
 
@@ -219,8 +274,10 @@ std::optional<json> catalog_title(Database& db, const std::string& id, bool incl
     json seasons = json::array();
     auto e = db.prepare(
         "SELECT e.id, e.season_number, e.episode_number, e.name, e.synopsis, e.runtime_seconds, e.has_still,"
-        " EXISTS (SELECT 1 FROM media_sources m WHERE m.episode_id = e.id)"
-        " FROM episodes e WHERE e.title_id = ?1 ORDER BY e.season_number, e.episode_number;");
+        " EXISTS (SELECT 1 FROM media_sources m WHERE m.episode_id = e.id), e.status"
+        " FROM episodes e WHERE e.title_id = ?1" +
+        std::string(include_drafts ? "" : " AND e.status = 'published'") +
+        " ORDER BY e.season_number, e.episode_number;");
     e.bind(1, id);
     while (e.step()) {
       const auto season = e.int64(1);
@@ -235,6 +292,7 @@ std::optional<json> catalog_title(Database& db, const std::string& id, bool incl
                       {"runtimeMinutes", (e.int64(5) + 59) / 60},
                       {"runtimeSeconds", e.int64(5)},
                       {"available", e.int64(7) != 0}};
+      if (include_drafts) episode["status"] = e.text(8);
       episode["still"] = e.int64(6) != 0 ? still(id, e.text(0), version) : fallback_still;
       seasons.back()["episodes"].push_back(episode);
     }
@@ -248,13 +306,17 @@ std::optional<json> catalog_title(Database& db, const std::string& id, bool incl
 }
 
 std::optional<json> playback_info(Database& db, const std::string& title_id,
-                                  const std::optional<std::string>& requested_episode) {
+                                  const std::optional<std::string>& requested_episode, bool include_drafts) {
+  // Public playback sees published titles and episodes only; the Owner Panel preview
+  // (include_drafts) can play drafts before they are published.
+  const std::string episode_filter = include_drafts ? "" : " AND status = 'published'";
   std::string kind;
   std::string name;
   std::int64_t runtime = 0;
   {
     auto q = db.prepare(
-        "SELECT kind, name, COALESCE(runtime_seconds, 0) FROM titles WHERE id = ?1 AND status = 'published';");
+        std::string("SELECT kind, name, COALESCE(runtime_seconds, 0) FROM titles WHERE id = ?1") +
+        (include_drafts ? "" : " AND status = 'published'") + ";");
     q.bind(1, title_id);
     if (!q.step()) return std::nullopt;
     kind = q.text(0);
@@ -272,10 +334,10 @@ std::optional<json> playback_info(Database& db, const std::string& title_id,
     auto q = requested_episode
                  ? db.prepare(
                        "SELECT id, season_number, episode_number, name, runtime_seconds FROM episodes"
-                       " WHERE title_id = ?1 AND id = ?2;")
+                       " WHERE title_id = ?1 AND id = ?2" + episode_filter + ";")
                  : db.prepare(
                        "SELECT id, season_number, episode_number, name, runtime_seconds FROM episodes"
-                       " WHERE title_id = ?1 ORDER BY season_number, episode_number LIMIT 1;");
+                       " WHERE title_id = ?1" + episode_filter + " ORDER BY season_number, episode_number LIMIT 1;");
     q.bind(1, title_id);
     if (requested_episode) q.bind(2, *requested_episode);
     if (!q.step()) return std::nullopt;
@@ -286,7 +348,7 @@ std::optional<json> playback_info(Database& db, const std::string& title_id,
     result["episode"] = {{"id", *episode_id}, {"season", season}, {"episode", number}, {"name", q.text(3)}};
 
     auto next = db.prepare(
-        "SELECT id, season_number, episode_number, name FROM episodes WHERE title_id = ?1"
+        "SELECT id, season_number, episode_number, name FROM episodes WHERE title_id = ?1" + episode_filter +
         " AND (season_number > ?2 OR (season_number = ?2 AND episode_number > ?3))"
         " ORDER BY season_number, episode_number LIMIT 1;");
     next.bind(1, title_id).bind(2, season).bind(3, number);
@@ -296,7 +358,7 @@ std::optional<json> playback_info(Database& db, const std::string& title_id,
           {"id", next.text(0)}, {"season", next.int64(1)}, {"episode", next.int64(2)}, {"name", next.text(3)}};
     }
     auto previous = db.prepare(
-        "SELECT id, season_number, episode_number, name FROM episodes WHERE title_id = ?1"
+        "SELECT id, season_number, episode_number, name FROM episodes WHERE title_id = ?1" + episode_filter +
         " AND (season_number < ?2 OR (season_number = ?2 AND episode_number < ?3))"
         " ORDER BY season_number DESC, episode_number DESC LIMIT 1;");
     previous.bind(1, title_id).bind(2, season).bind(3, number);

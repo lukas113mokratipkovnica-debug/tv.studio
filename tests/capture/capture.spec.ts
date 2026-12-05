@@ -149,6 +149,72 @@ async function measureHome(browser: Browser) {
   };
 }
 
+/**
+ * Playback startup: time until the video's first "playing" event, iPhone 13 profile on
+ * Chromium with the same throttling as the home metrics, autoplay allowed so only the
+ * player's own work is measured. Two paths, median of 3 each:
+ *  - cold: open /watch/<movie> directly (includes loading the app),
+ *  - inApp: open the title page, then press its primary play button.
+ */
+async function measurePlaybackStartup() {
+  const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
+  const throttle = async (page: Page) => {
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send('Network.enable');
+    await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
+    await cdp.send('Network.emulateNetworkConditions', {
+      offline: false,
+      latency: 150,
+      downloadThroughput: (1.6 * 1024 * 1024) / 8,
+      uploadThroughput: (750 * 1024) / 8,
+    });
+    await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+  };
+  const record = () => {
+    const w = window as unknown as { __playingAt?: number; __pressAt?: number };
+    document.addEventListener('playing', () => (w.__playingAt ??= performance.now()), true);
+    document.addEventListener('pointerdown', () => (w.__pressAt = performance.now()), true);
+  };
+  const playingAt = (page: Page) =>
+    page.waitForFunction(() => (window as unknown as { __playingAt?: number }).__playingAt, null, { timeout: 60_000 }).then((h) => h.jsonValue() as Promise<number>);
+  const cold: number[] = [];
+  const inApp: number[] = [];
+  let engine: string | null = null;
+  for (let i = 0; i < 3; i++) {
+    const context = await browser.newContext({ ...devices['iPhone 13'], locale: 'en-US' });
+    const page = await context.newPage();
+    await page.addInitScript(record);
+    await throttle(page);
+    await page.goto(`${base}/watch/${MOVIE}`);
+    cold.push(Math.round(await playingAt(page)));
+    engine = await page.locator('[data-testid=player]').getAttribute('data-engine');
+    await context.close();
+  }
+  for (let i = 0; i < 3; i++) {
+    const context = await browser.newContext({ ...devices['iPhone 13'], locale: 'en-US' });
+    const page = await context.newPage();
+    await page.addInitScript(record);
+    await throttle(page);
+    await page.goto(`${base}/title/${MOVIE}`);
+    await page.getByTestId('play-button').waitFor();
+    await page.waitForTimeout(1500);
+    await page.getByTestId('play-button').tap();
+    const at = await playingAt(page);
+    const pressed = await page.evaluate(() => (window as unknown as { __pressAt: number }).__pressAt);
+    inApp.push(Math.round(at - pressed));
+    await context.close();
+  }
+  await browser.close();
+  const median = (list: number[]) => [...list].sort((a, b) => a - b)[1];
+  return {
+    conditions: 'iPhone 13 profile (Chromium), 4x CPU slowdown, 1.6 Mbps down / 150 ms RTT, cache disabled, autoplay allowed, median of 3',
+    coldStartMs: median(cold),
+    inAppStartMs: median(inApp),
+    engine,
+    runs: { cold, inApp },
+  };
+}
+
 test('capture screenshots and mobile loading metrics', async () => {
   const browser = await chromium.launch();
   const overflow: Record<string, number> = {};
@@ -157,7 +223,11 @@ test('capture screenshots and mobile loading metrics', async () => {
     await captureDashboards(browser, width);
   }
   const metrics = await measureHome(browser);
-  writeFileSync(join(out, 'metrics.json'), JSON.stringify({ label, horizontalOverflowPx: overflow, homeMobile: metrics }, null, 2));
-  console.log(JSON.stringify({ overflow, ...metrics, runs: undefined }, null, 2));
+  const playback = await measurePlaybackStartup();
+  writeFileSync(
+    join(out, 'metrics.json'),
+    JSON.stringify({ label, horizontalOverflowPx: overflow, homeMobile: metrics, playbackStartup: playback }, null, 2),
+  );
+  console.log(JSON.stringify({ overflow, ...metrics, runs: undefined, playback }, null, 2));
   await browser.close();
 });

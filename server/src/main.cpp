@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
 #include <ctime>
 #include <iostream>
 #include <memory>
@@ -15,6 +17,7 @@
 #include "auth.hpp"
 #include "config.hpp"
 #include "database.hpp"
+#include "discovery.hpp"
 #include "http_server.hpp"
 #include "importer.hpp"
 #include "logger.hpp"
@@ -47,6 +50,13 @@ Commands:
                                 counts (never shows passwords or hashes).
   import <folder> [--skip-existing] [--force-media]
                                 Import a title folder that contains title.json.
+  sync-status                   Show the daily catalog check: schedule, source,
+                                last runs and items needing attention.
+  sync-now                      Run the catalog check now (same logic as the
+                                schedule and the Owner Panel "Run now").
+  sync-import <file.csv>        Import candidates from a CSV file for review.
+  sync-feed <https-url>|--clear Set or remove the partner feed URL.
+  sync-pause | sync-resume      Pause or resume the daily schedule.
   config                        Show the resolved settings.
   help                          Show this help.
 
@@ -160,6 +170,119 @@ int access_status_command(const milf::Config& config) {
   return 0;
 }
 
+std::string utc_text(std::int64_t ms) {
+  const std::time_t t = static_cast<std::time_t>(ms / 1000);
+  std::tm tm{};
+  gmtime_r(&t, &tm);
+  char buf[32];
+  std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M UTC", &tm);
+  return buf;
+}
+
+void print_run(const nlohmann::json& run) {
+  if (run.is_null()) {
+    std::cout << "  (none)\n";
+    return;
+  }
+  std::cout << "  #" << run["id"].get<std::int64_t>() << ' ' << run["status"].get<std::string>() << " ("
+            << run["trigger"].get<std::string>() << ", " << run["channel"].get<std::string>() << ") started "
+            << utc_text(run["startedAt"].get<std::int64_t>()) << '\n';
+  if (!run["errorCode"].get<std::string>().empty()) {
+    std::cout << "    " << run["errorCode"].get<std::string>() << ": " << run["errorMessage"].get<std::string>() << '\n';
+  } else {
+    std::cout << "    " << run["itemsSeen"] << " items; new: " << run["newMovies"] << " movies, " << run["newSeries"]
+              << " series, " << run["newEpisodes"] << " episodes; " << run["duplicatesSkipped"] << " duplicates skipped; "
+              << run["needsReview"] << " need review; " << run["unchanged"] << " already known\n";
+  }
+}
+
+int sync_command(const milf::Config& config, const std::string& command, const std::vector<std::string>& args) {
+  auto db = open_database(config);
+  milf::DiscoveryService service(config);
+  const auto actor = console_actor();
+  if (command == "sync-now") {
+    const auto out = service.run_feed(*db, "console", "console", actor);
+    if (out.http_status >= 400) {
+      std::cerr << "Error: " << out.message << '\n';
+      return 1;
+    }
+    print_run(out.run);
+    const auto status = out.run["status"].get<std::string>();
+    return status == "failed" ? 1 : 0;
+  }
+  if (command == "sync-import") {
+    if (args.size() < 2) {
+      std::cerr << "Error: sync-import needs a CSV file path.\n";
+      return 2;
+    }
+    std::ifstream in(args[1], std::ios::binary);
+    if (!in) {
+      std::cerr << "Error: cannot read " << args[1] << ".\n";
+      return 1;
+    }
+    std::string body((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (body.size() > milf::DiscoveryService::kMaxCsvBytes) {
+      std::cerr << "Error: CSV files must be 2 MiB or smaller.\n";
+      return 1;
+    }
+    milf::record_audit(*db, milf::now_ms(), "console", actor, "discovery.csv_imported", "catalog-sync",
+                       std::to_string(body.size()) + " bytes");
+    const auto out = service.import_csv(*db, body, "console", actor);
+    print_run(out.run);
+    return out.http_status >= 400 || out.run["status"] == "failed" ? 1 : 0;
+  }
+  if (command == "sync-feed") {
+    if (args.size() < 2) {
+      std::cerr << "Error: sync-feed needs an https:// URL or --clear.\n";
+      return 2;
+    }
+    const std::string url = args[1] == "--clear" ? "" : args[1];
+    if (const auto e = milf::check_feed_url(url, config.is_production()); !e.empty()) {
+      std::cerr << "Error: " << e << '\n';
+      return 2;
+    }
+    const auto now = milf::now_ms();
+    db->prepare("UPDATE discovery_state SET feed_url = ?1, updated_at = ?2 WHERE id = 1;").bind(1, url).bind(2, now).run();
+    milf::record_audit(*db, now, "console", actor, "discovery.source_changed", "catalog-sync",
+                       url.empty() ? "Feed removed" : "Feed set to " + milf::redact_url(url));
+    std::cout << (url.empty() ? "Feed removed." : "Feed set to " + milf::redact_url(url) + ".") << '\n';
+    return 0;
+  }
+  if (command == "sync-pause" || command == "sync-resume") {
+    const bool pause = command == "sync-pause";
+    const auto now = milf::now_ms();
+    db->prepare("UPDATE discovery_state SET schedule_paused = ?1, updated_at = ?2 WHERE id = 1;").bind(1, pause ? 1 : 0).bind(2, now).run();
+    milf::record_audit(*db, now, "console", actor, pause ? "discovery.schedule_paused" : "discovery.schedule_resumed",
+                       "catalog-sync", "");
+    std::cout << (pause ? "Daily catalog check paused." : "Daily catalog check resumed.") << '\n';
+    return 0;
+  }
+  if (command == "sync-status") {
+    const auto h = service.health(*db, true, milf::now_ms());
+    const auto& s = h["schedule"];
+    std::cout << "Schedule:      " << (s["enabled"].get<bool>() ? "enabled" : "disabled (DISCOVERY_SCHEDULE_ENABLED=false)")
+              << (s["paused"].get<bool>() ? ", paused in the Owner Panel" : "") << "; daily at "
+              << s["time"].get<std::string>() << ' ' << s["timeZone"].get<std::string>()
+              << " (runs inside the API server process)\n";
+    if (!s["nextRunAt"].is_null()) std::cout << "Next check:    " << utc_text(s["nextRunAt"].get<std::int64_t>()) << '\n';
+    const auto& src = h["source"];
+    std::cout << "Source:        "
+              << (src["configured"].get<bool>() ? "partner feed " + src["feedUrl"].get<std::string>() : "none configured")
+              << '\n'
+              << "Feed token:    " << (src["tokenConfigured"].get<bool>() ? "set" : "not set") << '\n'
+              << "CineJoy:       " << h["cinejoy"]["label"].get<std::string>() << '\n'
+              << "Last success:  "
+              << (h["lastSuccessAt"].is_null() ? "never" : utc_text(h["lastSuccessAt"].get<std::int64_t>())) << '\n'
+              << "Attention:     " << h["pending"]["needsAttention"] << " item(s) (new or needing review, plus open flags)\n"
+              << "Recent runs:\n";
+    for (const auto& run : h["recentRuns"]) print_run(run);
+    if (h["recentRuns"].empty()) std::cout << "  (none)\n";
+    return 0;
+  }
+  std::cerr << "Unknown command \"" << command << "\".\n";
+  return 2;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -237,6 +360,7 @@ int main(int argc, char** argv) {
       }
       return 0;
     }
+    if (command.rfind("sync-", 0) == 0) return sync_command(config, command, args);
     if (command == "config") {
       std::cout << "Repository root: " << config.repo_root.string() << '\n'
                 << "APP_ENV:         " << config.app_env << '\n'
@@ -247,7 +371,12 @@ int main(int argc, char** argv) {
                 << "Secure cookies:  " << (config.cookie_secure ? "yes" : "no") << '\n'
                 << "Trust proxy:     " << (config.trust_proxy ? "yes" : "no") << '\n'
                 << "WEB_ROOT:        " << (config.web_root.empty() ? "(not served by the API)" : config.web_root.string()) << '\n'
-                << "Media origins:   " << config.media_allowed_origins.size() << " approved\n";
+                << "Media origins:   " << config.media_allowed_origins.size() << " approved\n"
+                << "Catalog check:   " << (config.discovery_schedule_enabled ? "daily at " : "disabled (")
+                << (config.discovery_hour < 10 ? "0" : "") << config.discovery_hour << ':'
+                << (config.discovery_minute < 10 ? "0" : "") << config.discovery_minute << ' ' << config.discovery_timezone
+                << (config.discovery_schedule_enabled ? "" : ")") << '\n'
+                << "Feed token:      " << (config.discovery_feed_token.empty() ? "not set" : "set (hidden)") << '\n';
       return 0;
     }
     std::cerr << "Unknown command \"" << command << "\".\n\n";

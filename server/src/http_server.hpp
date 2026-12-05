@@ -5,17 +5,20 @@
 #include "analytics.hpp"
 #include "auth.hpp"
 #include "config.hpp"
+#include "discovery.hpp"
 #include "owner_catalog.hpp"
 #include "security.hpp"
 
 namespace milf {
 
 struct AppContext {
-  explicit AppContext(Config c) : config(std::move(c)), access(config), owner(config), started_at(now_ms()) {}
+  explicit AppContext(Config c)
+      : config(std::move(c)), access(config), owner(config), discovery(config), started_at(now_ms()) {}
   Config config;
   AccessService access;
   AnalyticsService analytics;
   OwnerCatalog owner;
+  DiscoveryService discovery;
   std::int64_t started_at;
 };
 

@@ -32,7 +32,9 @@ class OwnerCatalog {
 
   nlohmann::json list_titles(Database& db);
   OwnerResult title_detail(Database& db, const std::string& id);
-  OwnerResult create_title(Database& db, const nlohmann::json& body, const AccessIdentity& actor);
+  // origin: "owner" (Owner Panel) or "discovery" (from a discovery candidate; gated).
+  OwnerResult create_title(Database& db, const nlohmann::json& body, const AccessIdentity& actor,
+                           const std::string& origin = "owner");
   OwnerResult update_title(Database& db, const std::string& id, const nlohmann::json& body, const AccessIdentity& actor);
   // What deleting would remove, so the confirmation can state the actual effect.
   OwnerResult delete_preview(Database& db, const std::string& id);
@@ -40,7 +42,7 @@ class OwnerCatalog {
                            const AccessIdentity& actor);
 
   OwnerResult create_episode(Database& db, const std::string& title_id, const nlohmann::json& body,
-                             const AccessIdentity& actor);
+                             const AccessIdentity& actor, const std::string& origin = "owner");
   OwnerResult update_episode(Database& db, const std::string& episode_id, const nlohmann::json& body,
                              const AccessIdentity& actor);
   OwnerResult delete_episode(Database& db, const std::string& episode_id, const AccessIdentity& actor);

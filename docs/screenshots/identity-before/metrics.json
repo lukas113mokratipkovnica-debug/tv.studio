@@ -1,0 +1,80 @@
+{
+  "label": "identity-before",
+  "horizontalOverflowPx": {
+    "390": 0,
+    "1440": 0
+  },
+  "homeMobile": {
+    "conditions": "iPhone 13 profile (Chromium), 4x CPU slowdown, 1.6 Mbps down / 150 ms RTT, cache disabled, median of 3",
+    "fcpMs": 1204,
+    "lcpMs": 1816,
+    "cls": 0,
+    "loadMs": 1093,
+    "jsKb": 105,
+    "cssKb": 7,
+    "imageKb": 145,
+    "imageCount": 6,
+    "jsFiles": [
+      "index-B6FWy4lS.js"
+    ],
+    "runs": [
+      {
+        "fcpMs": 1100,
+        "lcpMs": 1816,
+        "cls": 0,
+        "loadMs": 1013,
+        "jsFiles": [
+          "index-B6FWy4lS.js"
+        ],
+        "jsKb": 105,
+        "cssKb": 7,
+        "imageKb": 145,
+        "imageCount": 6
+      },
+      {
+        "fcpMs": 1204,
+        "lcpMs": 1796,
+        "cls": 0,
+        "loadMs": 1093,
+        "jsFiles": [
+          "index-B6FWy4lS.js"
+        ],
+        "jsKb": 105,
+        "cssKb": 7,
+        "imageKb": 145,
+        "imageCount": 6
+      },
+      {
+        "fcpMs": 1256,
+        "lcpMs": 1916,
+        "cls": 0,
+        "loadMs": 1094,
+        "jsFiles": [
+          "index-B6FWy4lS.js"
+        ],
+        "jsKb": 105,
+        "cssKb": 7,
+        "imageKb": 145,
+        "imageCount": 6
+      }
+    ]
+  },
+  "playbackStartup": {
+    "conditions": "iPhone 13 profile (Chromium), 4x CPU slowdown, 1.6 Mbps down / 150 ms RTT, cache disabled, autoplay allowed, median of 3",
+    "coldStartMs": 3210,
+    "inAppStartMs": 2046,
+    "engine": "native-hls",
+    "runs": {
+      "cold": [
+        3210,
+        3174,
+        3499
+      ],
+      "inApp": [
+        2098,
+        2046,
+        2042
+      ]
+    }
+  }
+}

@@ -2,6 +2,7 @@
 
 #include "web_security.hpp"
 
+#include <chrono>
 #include <cstdlib>
 #include <fstream>
 #include <optional>
@@ -143,6 +144,30 @@ Config load_config() {
   c.trust_proxy = to_bool(get("TRUST_PROXY", "false"));
   if (const auto web_root = get("WEB_ROOT", ""); !web_root.empty()) c.web_root = resolve(web_root);
   c.media_allowed_origins = parse_origin_allowlist(get("MEDIA_ALLOWED_ORIGINS", ""));
+  c.discovery_schedule_enabled = to_bool(get("DISCOVERY_SCHEDULE_ENABLED", "true"));
+  {
+    const auto time = get("DISCOVERY_TIME", "04:00");
+    const auto colon = time.find(':');
+    if (colon == std::string::npos) throw std::runtime_error("DISCOVERY_TIME must look like 04:00 (24-hour HH:MM).");
+    c.discovery_hour = to_int("DISCOVERY_TIME", time.substr(0, colon));
+    c.discovery_minute = to_int("DISCOVERY_TIME", time.substr(colon + 1));
+    if (c.discovery_hour < 0 || c.discovery_hour > 23 || c.discovery_minute < 0 || c.discovery_minute > 59) {
+      throw std::runtime_error("DISCOVERY_TIME must be between 00:00 and 23:59.");
+    }
+  }
+  c.discovery_timezone = get("DISCOVERY_TIMEZONE", "Europe/Zagreb");
+  try {
+    (void)std::chrono::locate_zone(c.discovery_timezone);
+  } catch (const std::exception&) {
+    throw std::runtime_error("DISCOVERY_TIMEZONE \"" + c.discovery_timezone +
+                             "\" is not a known time zone (install tzdata, or use a name such as Europe/Zagreb).");
+  }
+  c.discovery_feed_token = get("DISCOVERY_FEED_TOKEN", "");
+  c.discovery_retry_base_ms = to_int("DISCOVERY_RETRY_BASE_MS", get("DISCOVERY_RETRY_BASE_MS", "2000"));
+  if (c.discovery_retry_base_ms < 0 || c.discovery_retry_base_ms > 60000) {
+    throw std::runtime_error("DISCOVERY_RETRY_BASE_MS must be 0-60000.");
+  }
+
   const auto secure = get("COOKIE_SECURE", "auto");
   c.cookie_secure = secure == "auto" ? c.is_production() : to_bool(secure);
 

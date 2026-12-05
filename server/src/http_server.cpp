@@ -1,5 +1,7 @@
 #include "http_server.hpp"
 
+#include "publication.hpp"
+
 #include <csignal>
 #include <pthread.h>
 
@@ -95,7 +97,8 @@ constexpr size_t kMaxUploadBody = 11 * 1024 * 1024;
 
 // Upload routes read their body only after the session check (content reader).
 bool is_upload_route(const Request& req) {
-  static const std::regex pattern(R"(^/api/owner/titles/[a-z0-9-]{1,80}/(captions|artwork/(poster|backdrop))$)");
+  static const std::regex pattern(
+      R"(^/api/owner/(titles/[a-z0-9-]{1,80}/(captions|artwork/(poster|backdrop))|sync/import)$)");
   return req.method == "POST" && std::regex_match(req.path, pattern);
 }
 
@@ -328,7 +331,7 @@ void configure_server(httplib::Server& server, AppContext& app) {
 
   server.Get("/api/catalog/home", [db](const Request&, Response& res) {
     res.set_header("Cache-Control", "public, max-age=30");
-    send_json(res, 200, catalog_home(db()));
+    send_json(res, 200, catalog_home(db(), now_ms()));
   });
 
   server.Get("/api/catalog/genres", [db](const Request&, Response& res) {
@@ -750,6 +753,201 @@ void configure_server(httplib::Server& server, AppContext& app) {
     send_owner(res, app.owner.set_artwork(db(), req.path_params.at("id"), req.path_params.at("kind"), *body, *identity));
   });
 
+  // ---- Catalog Sync (daily catalog check) --------------------------------------------
+  // Moderators: read-only health and candidate list (reduced fields) plus "flag a
+  // mismatch". Settings, runs, imports, review, drafts, publication: owner only.
+  auto item_id = [](const Request& req, const char* key) -> std::optional<std::int64_t> {
+    const auto& raw = req.path_params.at(key);
+    if (raw.empty() || raw.size() > 12 || raw.find_first_not_of("0123456789") != std::string::npos) return std::nullopt;
+    return std::stoll(raw);
+  };
+  auto send_run = [](Response& res, const RunOutcome& out) {
+    if (out.http_status >= 400) {
+      json body{{"error", {{"code", out.code}, {"message", out.message}}}, {"run", out.run}};
+      return send_json(res, out.http_status, body);
+    }
+    send_json(res, 200, {{"run", out.run}});
+  };
+  server.Get("/api/ops/sync", [db, &app, require_role](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::any_role, false);
+    if (!identity) return;
+    send_json(res, 200, app.discovery.health(db(), identity->role == Role::owner, now_ms()));
+  });
+  server.Get("/api/ops/sync/items", [db, &app, require_role](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::any_role, false);
+    if (!identity) return;
+    int limit = 100;
+    if (req.has_param("limit")) limit = std::atoi(req.get_param_value("limit").c_str());
+    send_json(res, 200,
+              app.discovery.list_items(db(), req.get_param_value("status"), req.get_param_value("q").substr(0, 120),
+                                       limit, identity->role == Role::owner));
+  });
+  server.Post("/api/ops/sync/items/:id/flag", [db, &app, require_role, send_owner, item_id](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::any_role, true);
+    if (!identity) return;
+    const auto id = item_id(req, "id");
+    if (!id) return send_error(res, 404, "not_found", "Candidate not found.");
+    auto body = parse_body(req, res);
+    if (!body) return;
+    send_owner(res, app.discovery.flag_item(db(), *id, *body, *identity));
+  });
+  server.Patch("/api/owner/sync/settings", [db, &app, require_role, send_owner](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::owner, true);
+    if (!identity) return;
+    auto body = parse_body(req, res);
+    if (!body) return;
+    send_owner(res, app.discovery.update_settings(db(), *body, *identity));
+  });
+  server.Post("/api/owner/sync/run", [db, &app, require_role, send_run](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::owner, true);
+    if (!identity) return;
+    record_audit(db(), now_ms(), role_name(identity->role), identity->audit_id, "discovery.run_requested", "catalog-sync", "");
+    send_run(res, app.discovery.run_feed(db(), "manual", role_name(identity->role), identity->audit_id));
+  });
+  server.Post("/api/owner/sync/import", [db, &app, require_role, send_run](const Request& req, Response& res,
+                                                                         const httplib::ContentReader& reader) {
+    auto identity = require_role(req, res, Need::owner, true);
+    if (!identity) return;
+    std::string body;
+    bool too_large = false;
+    reader([&](const char* data, size_t length) {
+      if (body.size() + length > DiscoveryService::kMaxCsvBytes) {
+        too_large = true;
+        return false;
+      }
+      body.append(data, length);
+      return true;
+    });
+    if (too_large) return send_error(res, 413, "invalid_size", "CSV files must be 2 MiB or smaller.");
+    record_audit(db(), now_ms(), role_name(identity->role), identity->audit_id, "discovery.csv_imported", "catalog-sync",
+                 std::to_string(body.size()) + " bytes");
+    send_run(res, app.discovery.import_csv(db(), body, role_name(identity->role), identity->audit_id));
+  });
+  server.Get("/api/owner/sync/items/:id", [db, &app, require_role, send_owner, item_id](const Request& req, Response& res) {
+    if (!require_role(req, res, Need::owner, false)) return;
+    const auto id = item_id(req, "id");
+    if (!id) return send_error(res, 404, "not_found", "Candidate not found.");
+    send_owner(res, app.discovery.item_detail(db(), *id));
+  });
+  server.Patch("/api/owner/sync/items/:id", [db, &app, require_role, send_owner, item_id](const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::owner, true);
+    if (!identity) return;
+    const auto id = item_id(req, "id");
+    if (!id) return send_error(res, 404, "not_found", "Candidate not found.");
+    auto body = parse_body(req, res);
+    if (!body) return;
+    send_owner(res, app.discovery.update_item(db(), *id, *body, *identity));
+  });
+  server.Post("/api/owner/sync/items/:id/:action", [db, &app, require_role, send_owner, item_id](const Request& req,
+                                                                                                Response& res) {
+    auto identity = require_role(req, res, Need::owner, true);
+    if (!identity) return;
+    const auto id = item_id(req, "id");
+    if (!id) return send_error(res, 404, "not_found", "Candidate not found.");
+    const auto& action = req.path_params.at("action");
+    if (action == "publish") return send_owner(res, app.discovery.publish_item(db(), app.owner, *id, *identity));
+    auto body = parse_body(req, res);
+    if (!body) return;
+    if (action == "match") return send_owner(res, app.discovery.match_item(db(), *id, *body, *identity));
+    if (action == "draft") return send_owner(res, app.discovery.create_draft(db(), app.owner, *id, *body, *identity));
+    send_error(res, 404, "not_found", "Not found.");
+  });
+  server.Post("/api/owner/sync/flags/:id/resolve", [db, &app, require_role, send_owner, item_id](const Request& req,
+                                                                                               Response& res) {
+    auto identity = require_role(req, res, Need::owner, true);
+    if (!identity) return;
+    const auto id = item_id(req, "id");
+    if (!id) return send_error(res, 404, "not_found", "Flag not found.");
+    send_owner(res, app.discovery.resolve_flag(db(), *id, *identity));
+  });
+
+  // ---- Publication checks (owner) --------------------------------------------------
+  auto publication_target = [db](const json& body, Response& res, std::string& title_id,
+                                 std::optional<std::string>& episode_id) {
+    title_id = string_field(body, "titleId");
+    const auto episode = string_field(body, "episodeId");
+    if (!is_valid_slug(title_id) || (!episode.empty() && !is_valid_slug(episode))) {
+      send_error(res, 400, "invalid_target", "titleId (and optional episodeId) must be valid IDs.");
+      return false;
+    }
+    if (!episode.empty()) episode_id = episode;
+    auto q = episode_id ? db().prepare("SELECT 1 FROM episodes WHERE id = ?2 AND title_id = ?1;")
+                        : db().prepare("SELECT 1 FROM titles WHERE id = ?1;");
+    q.bind(1, title_id);
+    if (episode_id) q.bind(2, *episode_id);
+    if (!q.step()) {
+      send_error(res, 404, "not_found", "Title or episode not found.");
+      return false;
+    }
+    return true;
+  };
+  auto readiness_json = [db](const std::string& title_id, const std::optional<std::string>& episode_id) {
+    json out{{"readiness", publication_readiness(db(), title_id, episode_id).to_json()}};
+    if (episode_id) out["seriesReadiness"] = publication_readiness(db(), title_id, std::nullopt).to_json();
+    return out;
+  };
+  server.Post("/api/owner/publication/rights", [db, require_role, publication_target, readiness_json](const Request& req,
+                                                                                                    Response& res) {
+    auto identity = require_role(req, res, Need::owner, true);
+    if (!identity) return;
+    auto body = parse_body(req, res);
+    if (!body) return;
+    std::string title_id;
+    std::optional<std::string> episode_id;
+    if (!publication_target(*body, res, title_id, episode_id)) return;
+    const bool confirmed = body->contains("confirmed") && (*body)["confirmed"].is_boolean() && (*body)["confirmed"].get<bool>();
+    const auto note = trim(string_field(*body, "note"));
+    if (confirmed && (note.size() < 3 || note.size() > 300)) {
+      return send_error(res, 400, "invalid_note",
+                        "Describe the permission in 3-300 characters (for example, the licence or agreement reference).");
+    }
+    const bool include_series = body->contains("includeSeries") && (*body)["includeSeries"].is_boolean() &&
+                                (*body)["includeSeries"].get<bool>();
+    const auto now = now_ms();
+    Transaction tx(db());
+    record_rights(db(), title_id, episode_id, confirmed, note, identity->audit_id, now);
+    if (episode_id && include_series) record_rights(db(), title_id, std::nullopt, confirmed, note, identity->audit_id, now);
+    record_audit(db(), now, role_name(identity->role), identity->audit_id,
+                 confirmed ? "publication.rights_confirmed" : "publication.rights_withdrawn",
+                 title_id + (episode_id ? "/" + *episode_id : ""), note.substr(0, 120));
+    tx.commit();
+    send_json(res, 200, readiness_json(title_id, episode_id));
+  });
+  server.Post("/api/owner/publication/playback-check", [db, require_role, publication_target, readiness_json](
+                                                           const Request& req, Response& res) {
+    auto identity = require_role(req, res, Need::owner, true);
+    if (!identity) return;
+    auto body = parse_body(req, res);
+    if (!body) return;
+    std::string title_id;
+    std::optional<std::string> episode_id;
+    if (!publication_target(*body, res, title_id, episode_id)) return;
+    if (!body->contains("sourceId") || !(*body)["sourceId"].is_number_integer()) {
+      return send_error(res, 400, "invalid_source", "sourceId is required.");
+    }
+    const auto now = now_ms();
+    Transaction tx(db());
+    if (!record_playback_check(db(), title_id, episode_id, (*body)["sourceId"].get<std::int64_t>(), now)) {
+      return send_error(res, 400, "invalid_source", "That source does not belong to this title or episode.");
+    }
+    record_audit(db(), now, role_name(identity->role), identity->audit_id, "publication.playback_checked",
+                 title_id + (episode_id ? "/" + *episode_id : ""), "source " + std::to_string((*body)["sourceId"].get<std::int64_t>()));
+    tx.commit();
+    send_json(res, 200, readiness_json(title_id, episode_id));
+  });
+  // Owner preview: playback for drafts too, so a candidate can be checked before publishing.
+  server.Get("/api/owner/preview/:titleId", [db, require_role](const Request& req, Response& res) {
+    if (!require_role(req, res, Need::owner, false)) return;
+    const auto id = req.path_params.at("titleId");
+    std::optional<std::string> episode;
+    if (req.has_param("episode") && !req.get_param_value("episode").empty()) episode = req.get_param_value("episode");
+    if (!is_valid_slug(id) || (episode && !is_valid_slug(*episode))) return send_error(res, 404, "not_found", "Video not found.");
+    auto info = playback_info(db(), id, episode, true);
+    if (!info) return send_error(res, 404, "not_found", "Video not found.");
+    res.set_header("Cache-Control", "no-store");
+    send_json(res, 200, *info);
+  });
+
   // Any other /api path: JSON 404 (never the web app).
   server.Get(R"(/api/.*)", [](const Request&, Response& res) { send_error(res, 404, "not_found", "Not found."); });
 
@@ -812,7 +1010,12 @@ int run_server(const Config& config) {
     }
   });
 
+  // Daily catalog check, in this process so it shares the database file.
+  DiscoveryScheduler scheduler(app.discovery, config);
+  scheduler.start();
+
   server.listen_after_bind();
+  scheduler.stop();
   {
     std::lock_guard<std::mutex> lock(maintenance_mutex);
     stopping = true;

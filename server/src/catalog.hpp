@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <string>
 
@@ -25,13 +26,15 @@ struct TitleQuery {
 };
 
 const std::string& media_prefix();
-nlohmann::json catalog_home(Database& db);
+// Home: hero, Recently Added and New Episodes shelves (by publication date), and rows.
+nlohmann::json catalog_home(Database& db, std::int64_t now);
 nlohmann::json catalog_list(Database& db, const TitleQuery& query);
 nlohmann::json catalog_genres(Database& db);
 // Published titles only unless include_drafts (Owner Panel preview).
 std::optional<nlohmann::json> catalog_title(Database& db, const std::string& id, bool include_drafts = false);
 // Sources, captions and next-episode data for a movie or an episode.
+// Published only unless include_drafts (Owner Panel preview).
 std::optional<nlohmann::json> playback_info(Database& db, const std::string& title_id,
-                                            const std::optional<std::string>& episode_id);
+                                            const std::optional<std::string>& episode_id, bool include_drafts = false);
 
 }  // namespace milf

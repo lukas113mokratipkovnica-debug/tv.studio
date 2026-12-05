@@ -14,6 +14,8 @@ set(THIRD_PARTY_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../third_party)
 
 find_package(Threads REQUIRED)
 find_package(SQLite3 3.35 REQUIRED)
+# HTTPS for the catalog check feed client (cpp-httplib needs OpenSSL 3).
+find_package(OpenSSL 3.0 REQUIRED)
 
 # Argon2 reference implementation (pinned: P-H-C/phc-winner-argon2 tag 20190702).
 add_library(argon2 STATIC
@@ -39,6 +41,8 @@ add_library(milf_core STATIC
   src/audit.cpp
   src/operations.cpp
   src/owner_catalog.cpp
+  src/publication.cpp
+  src/discovery.cpp
   src/web_security.cpp
   src/analytics.cpp
   src/catalog.cpp
@@ -55,8 +59,9 @@ target_include_directories(milf_core
     ${THIRD_PARTY_DIR}/argon2/src/blake2)
 target_compile_definitions(milf_core PUBLIC
   CPPHTTPLIB_THREAD_POOL_COUNT=32
-  CPPHTTPLIB_THREAD_POOL_MAX_COUNT=256)
-target_link_libraries(milf_core PUBLIC argon2 SQLite::SQLite3 Threads::Threads)
+  CPPHTTPLIB_THREAD_POOL_MAX_COUNT=256
+  CPPHTTPLIB_OPENSSL_SUPPORT)
+target_link_libraries(milf_core PUBLIC argon2 SQLite::SQLite3 OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(milf_core PRIVATE -Wall -Wextra -Wpedantic)
 endif()

@@ -345,10 +345,13 @@ ImportResult import_title(const Config& config, Database& db, const fs::path& fo
   Transaction tx(db);
   db.prepare(
         "INSERT INTO titles (id, kind, name, synopsis, year, maturity_rating, runtime_seconds, featured, created_at,"
-        " updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)"
+        " updated_at, published_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?9)"
         " ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, name = excluded.name, synopsis = excluded.synopsis,"
         " year = excluded.year, maturity_rating = excluded.maturity_rating,"
-        " runtime_seconds = excluded.runtime_seconds, featured = excluded.featured, updated_at = excluded.updated_at;")
+        " runtime_seconds = excluded.runtime_seconds, featured = excluded.featured, updated_at = excluded.updated_at,"
+        // A re-import keeps the original publication date (and the owner's draft status).
+        " published_at = CASE WHEN titles.status = 'published' THEN COALESCE(titles.published_at, excluded.published_at)"
+        " ELSE titles.published_at END;")
       .bind(1, spec.id)
       .bind(2, spec.kind)
       .bind(3, spec.name)
@@ -376,7 +379,7 @@ ImportResult import_title(const Config& config, Database& db, const fs::path& fo
     const auto& ep = spec.episodes[i];
     db.prepare(
           "INSERT INTO episodes (id, title_id, season_number, episode_number, name, synopsis, runtime_seconds,"
-          " has_still) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)"
+          " has_still, published_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8)"
           " ON CONFLICT(id) DO UPDATE SET season_number = excluded.season_number,"
           " episode_number = excluded.episode_number, name = excluded.name, synopsis = excluded.synopsis,"
           " runtime_seconds = excluded.runtime_seconds, has_still = 1 WHERE episodes.title_id = excluded.title_id;")
@@ -387,6 +390,7 @@ ImportResult import_title(const Config& config, Database& db, const fs::path& fo
         .bind(5, ep.name)
         .bind(6, ep.synopsis)
         .bind(7, episode_media[i].runtime_seconds)
+        .bind(8, now)
         .run();
     insert_media(db, spec.id, ep.id, episode_media[i]);
   }

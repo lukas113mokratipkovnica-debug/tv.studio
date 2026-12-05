@@ -230,6 +230,123 @@ UPDATE media_sources SET position = CASE kind WHEN 'hls' THEN 100 ELSE 110 END;
 -- Captions: 'library' (importer) or 'upload' (Owner Panel). Re-imports keep uploads.
 ALTER TABLE caption_tracks ADD COLUMN origin TEXT NOT NULL DEFAULT 'library' CHECK (origin IN ('library', 'upload'));
 )SQL"},
+      {4, "add publication dates, publication checks, and catalog discovery", R"SQL(
+-- Publication dates drive the "Recently Added" and "New Episodes" shelves. Existing
+-- published titles and episodes are dated by their import time (titles.created_at).
+ALTER TABLE titles ADD COLUMN published_at INTEGER;
+UPDATE titles SET published_at = created_at WHERE status = 'published';
+-- Where a title came from: 'library' (importer), 'owner' (Owner Panel), 'discovery'
+-- (created from a catalog discovery candidate; publication checks always apply).
+ALTER TABLE titles ADD COLUMN origin TEXT NOT NULL DEFAULT 'library' CHECK (origin IN ('library', 'owner', 'discovery'));
+
+-- Episodes gain a publication status; every existing episode stays published.
+ALTER TABLE episodes ADD COLUMN status TEXT NOT NULL DEFAULT 'published' CHECK (status IN ('published', 'draft'));
+ALTER TABLE episodes ADD COLUMN published_at INTEGER;
+ALTER TABLE episodes ADD COLUMN origin TEXT NOT NULL DEFAULT 'library' CHECK (origin IN ('library', 'owner', 'discovery'));
+UPDATE episodes SET published_at = (SELECT t.created_at FROM titles t WHERE t.id = episodes.title_id);
+CREATE INDEX idx_episodes_published ON episodes(status, published_at);
+CREATE INDEX idx_titles_published ON titles(status, published_at);
+
+-- Publication checks for a title (episode_id NULL) or one episode: the owner's
+-- confirmation of streaming permission and the latest successful playback check.
+-- Changing a playback source clears the check.
+CREATE TABLE publication_checks (
+  title_id TEXT NOT NULL REFERENCES titles(id) ON DELETE CASCADE,
+  episode_key TEXT NOT NULL DEFAULT '',
+  rights_confirmed_at INTEGER,
+  rights_note TEXT NOT NULL DEFAULT '',
+  rights_by TEXT NOT NULL DEFAULT '',
+  playback_checked_at INTEGER,
+  playback_source_id INTEGER,
+  PRIMARY KEY (title_id, episode_key)
+);
+
+-- Catalog discovery. Every listing entry ever seen, with discovery dates kept apart
+-- from the release date the source reports (if any). Never holds playback URLs.
+CREATE TABLE discovery_items (
+  id INTEGER PRIMARY KEY,
+  channel TEXT NOT NULL CHECK (channel IN ('feed', 'csv')),
+  source_key TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('movie', 'series', 'episode')),
+  title TEXT NOT NULL,
+  year INTEGER,
+  series_key TEXT NOT NULL DEFAULT '',
+  series_title TEXT NOT NULL DEFAULT '',
+  season INTEGER,
+  episode INTEGER,
+  episode_title TEXT NOT NULL DEFAULT '',
+  source_url TEXT NOT NULL DEFAULT '',
+  release_date TEXT NOT NULL DEFAULT '',
+  first_seen_at INTEGER NOT NULL,
+  last_seen_at INTEGER NOT NULL,
+  first_run_id INTEGER,
+  last_run_id INTEGER,
+  status TEXT NOT NULL CHECK (status IN ('baseline', 'new', 'needs_review', 'duplicate', 'in_catalog', 'matched',
+                                         'drafted', 'published', 'dismissed')),
+  review_reason TEXT NOT NULL DEFAULT '',
+  duplicate_of INTEGER REFERENCES discovery_items(id) ON DELETE SET NULL,
+  matched_title_id TEXT,
+  matched_episode_id TEXT,
+  draft_title_id TEXT,
+  draft_episode_id TEXT,
+  edited_fields TEXT NOT NULL DEFAULT '',
+  owner_note TEXT NOT NULL DEFAULT '',
+  flag_count INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL,
+  UNIQUE (source_key)
+);
+CREATE INDEX idx_discovery_items_status ON discovery_items(status, first_seen_at);
+CREATE INDEX idx_discovery_items_match ON discovery_items(kind, year);
+
+-- One row per sync attempt (scheduled, manual, or CSV import).
+CREATE TABLE discovery_runs (
+  id INTEGER PRIMARY KEY,
+  trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'manual', 'csv', 'console')),
+  channel TEXT NOT NULL CHECK (channel IN ('feed', 'csv', 'none')),
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER,
+  status TEXT NOT NULL CHECK (status IN ('running', 'baseline', 'succeeded', 'failed', 'interrupted', 'skipped')),
+  error_code TEXT NOT NULL DEFAULT '',
+  error_message TEXT NOT NULL DEFAULT '',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  items_seen INTEGER NOT NULL DEFAULT 0,
+  new_movies INTEGER NOT NULL DEFAULT 0,
+  new_series INTEGER NOT NULL DEFAULT 0,
+  new_episodes INTEGER NOT NULL DEFAULT 0,
+  duplicates_skipped INTEGER NOT NULL DEFAULT 0,
+  needs_review INTEGER NOT NULL DEFAULT 0,
+  unchanged INTEGER NOT NULL DEFAULT 0,
+  triggered_by TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX idx_discovery_runs_started ON discovery_runs(started_at);
+
+-- Moderator and owner mismatch reports on discovery items.
+CREATE TABLE discovery_flags (
+  id INTEGER PRIMARY KEY,
+  item_id INTEGER NOT NULL REFERENCES discovery_items(id) ON DELETE CASCADE,
+  role TEXT NOT NULL,
+  audit_id TEXT NOT NULL,
+  note TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  resolved_at INTEGER
+);
+
+-- Single-row settings and the run lock (a lease, so a crashed run cannot block forever).
+CREATE TABLE discovery_state (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  feed_url TEXT NOT NULL DEFAULT '',
+  feed_label TEXT NOT NULL DEFAULT '',
+  schedule_paused INTEGER NOT NULL DEFAULT 0,
+  baseline_at INTEGER,
+  baseline_feed_url TEXT NOT NULL DEFAULT '',
+  last_success_at INTEGER,
+  last_success_items INTEGER NOT NULL DEFAULT 0,
+  lock_run_id INTEGER,
+  lock_expires_at INTEGER,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO discovery_state (id) VALUES (1);
+)SQL"},
   };
   return list;
 }

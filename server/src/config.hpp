@@ -29,6 +29,17 @@ struct Config {
   // to the Content-Security-Policy.
   std::vector<std::string> media_allowed_origins;
 
+  // Catalog discovery (daily check). The scheduler runs inside `serve`, so it writes to
+  // the same database file as the website (see README, "Daily catalog check").
+  bool discovery_schedule_enabled = true;
+  int discovery_hour = 4;    // Local time of the daily check (DISCOVERY_TIME, HH:MM).
+  int discovery_minute = 0;
+  std::string discovery_timezone = "Europe/Zagreb";
+  // Optional bearer token for the partner feed (kept in the environment, never stored).
+  std::string discovery_feed_token;
+  // Base delay between feed retries (doubles per attempt). Lowered in tests.
+  int discovery_retry_base_ms = 2000;
+
   bool is_production() const { return app_env == "production"; }
   // Origins allowed to send state-changing admin requests.
   std::vector<std::string> allowed_origins() const;

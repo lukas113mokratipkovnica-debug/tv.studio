@@ -10,6 +10,7 @@
 #include "catalog.hpp"
 #include "importer.hpp"
 #include "process.hpp"
+#include "publication.hpp"
 #include "security.hpp"
 #include "web_security.hpp"
 
@@ -232,7 +233,7 @@ json OwnerCatalog::list_titles(Database& db) {
       "SELECT t.id, t.kind, t.name, t.year, t.status, t.featured, t.updated_at,"
       " (SELECT COUNT(*) FROM episodes e WHERE e.title_id = t.id),"
       " (SELECT COUNT(*) FROM media_sources m WHERE m.title_id = t.id),"
-      " (SELECT COUNT(*) FROM incidents i WHERE i.title_id = t.id AND i.status != 'resolved')"
+      " (SELECT COUNT(*) FROM incidents i WHERE i.title_id = t.id AND i.status != 'resolved'), t.origin"
       " FROM titles t ORDER BY t.status DESC, t.name COLLATE NOCASE;");
   while (q.step()) {
     items.push_back({{"id", q.text(0)},
@@ -244,7 +245,8 @@ json OwnerCatalog::list_titles(Database& db) {
                      {"updatedAt", q.int64(6)},
                      {"episodeCount", q.int64(7)},
                      {"sourceCount", q.int64(8)},
-                     {"activeReports", q.int64(9)}});
+                     {"activeReports", q.int64(9)},
+                     {"origin", q.text(10)}});
   }
   return {{"items", items}, {"mediaAllowedOrigins", config_.media_allowed_origins}};
 }
@@ -259,6 +261,13 @@ OwnerResult OwnerCatalog::title_detail(Database& db, const std::string& id) {
     q.step();
     t["artwork"] = {{"posterMode", q.text(0)}, {"posterUrl", q.text(1)}, {"backdropMode", q.text(2)}, {"backdropUrl", q.text(3)}};
   }
+  {
+    auto q = db.prepare("SELECT origin FROM titles WHERE id = ?1;");
+    q.bind(1, id);
+    q.step();
+    t["origin"] = q.text(0);
+  }
+  t["readiness"] = publication_readiness(db, id, std::nullopt).to_json();
   if (t["kind"] == "movie") {
     t["sources"] = sources_for(db, id, std::nullopt);
     t["captions"] = captions_for(db, id, std::nullopt);
@@ -268,13 +277,20 @@ OwnerResult OwnerCatalog::title_detail(Database& db, const std::string& id) {
         const std::string eid = episode["id"].get<std::string>();
         episode["sources"] = sources_for(db, id, eid);
         episode["captions"] = captions_for(db, id, eid);
+        episode["readiness"] = publication_readiness(db, id, eid).to_json();
+        auto q = db.prepare("SELECT origin, published_at FROM episodes WHERE id = ?1;");
+        q.bind(1, eid);
+        q.step();
+        episode["origin"] = q.text(0);
+        episode["publishedAt"] = q.is_null(1) ? json(nullptr) : json(q.int64(1));
       }
     }
   }
   return OwnerResult::ok(t);
 }
 
-OwnerResult OwnerCatalog::create_title(Database& db, const json& body, const AccessIdentity& actor) {
+OwnerResult OwnerCatalog::create_title(Database& db, const json& body, const AccessIdentity& actor,
+                                       const std::string& origin) {
   const auto id = string_field(body, "id");
   const auto kind = string_field(body, "kind");
   const auto name = string_field(body, "name");
@@ -298,14 +314,15 @@ OwnerResult OwnerCatalog::create_title(Database& db, const json& body, const Acc
   // New titles start as drafts with no artwork until the owner adds it.
   db.prepare(
         "INSERT INTO titles (id, kind, name, synopsis, year, maturity_rating, runtime_seconds, featured, created_at,"
-        " updated_at, status, poster_mode, backdrop_mode) VALUES (?1, ?2, ?3, ?4, ?5, 'NR', NULL, 0, ?6, ?6, 'draft',"
-        " 'none', 'none');")
+        " updated_at, status, poster_mode, backdrop_mode, origin) VALUES (?1, ?2, ?3, ?4, ?5, 'NR', NULL, 0, ?6, ?6,"
+        " 'draft', 'none', 'none', ?7);")
       .bind(1, id.value)
       .bind(2, kind.value)
       .bind(3, name.value)
       .bind(4, synopsis.value)
       .bind(5, *year)
       .bind(6, now)
+      .bind(7, origin)
       .run();
   audit(db, actor, now, "title.created", id.value, name.value);
   tx.commit();
@@ -396,8 +413,21 @@ OwnerResult OwnerCatalog::update_title(Database& db, const std::string& id, cons
     }
     changed.push_back("genres");
   }
+  if (status.present && status.value == "published") {
+    // Discovery titles publish only when every publication check passes.
+    const auto readiness = publication_readiness(db, id, std::nullopt);
+    if (readiness.gated && !readiness.ready()) {
+      std::string missing;
+      for (const auto& m : readiness.missing) missing += (missing.empty() ? "" : " ") + m;
+      return OwnerResult::fail(409, "not_ready", "This title cannot be published yet. " + missing);
+    }
+  }
   if (status.present) {
     db.prepare("UPDATE titles SET status = ?1 WHERE id = ?2;").bind(1, status.value).bind(2, id).run();
+    if (status.value == "published") {
+      // The first publication date is kept; it drives "Recently Added".
+      db.prepare("UPDATE titles SET published_at = COALESCE(published_at, ?1) WHERE id = ?2;").bind(1, now).bind(2, id).run();
+    }
     audit(db, actor, now, status.value == "published" ? "title.published" : "title.unpublished", id);
   }
   touch_title(db, id, now);
@@ -451,7 +481,7 @@ OwnerResult OwnerCatalog::delete_title(Database& db, const std::string& id, cons
 }
 
 OwnerResult OwnerCatalog::create_episode(Database& db, const std::string& title_id, const json& body,
-                                         const AccessIdentity& actor) {
+                                         const AccessIdentity& actor, const std::string& origin) {
   std::string kind;
   if (!title_exists(db, title_id, &kind)) return OwnerResult::fail(404, "not_found", "Title not found.");
   if (kind != "series") return OwnerResult::fail(400, "not_a_series", "Episodes can only be added to a series.");
@@ -473,6 +503,13 @@ OwnerResult OwnerCatalog::create_episode(Database& db, const std::string& title_
   if (runtime && (*runtime < 0 || *runtime > 1000)) {
     return OwnerResult::fail(400, "invalid_runtime", "Runtime must be 0-1000 minutes.");
   }
+  const auto status = string_field(body, "status");
+  if (status.present && (!status.valid || (status.value != "published" && status.value != "draft"))) {
+    return OwnerResult::fail(400, "invalid_status", "Status must be published or draft.");
+  }
+  // Discovery episodes always start as drafts; owner-made episodes are published unless
+  // the owner asks for a draft (the behavior before episode statuses existed).
+  const std::string episode_status = origin == "discovery" ? "draft" : (status.present ? status.value : "published");
   if (episode_title(db, id.value)) return OwnerResult::fail(409, "id_taken", "An episode with this ID already exists.");
   {
     auto q = db.prepare("SELECT 1 FROM episodes WHERE title_id = ?1 AND season_number = ?2 AND episode_number = ?3;");
@@ -482,8 +519,8 @@ OwnerResult OwnerCatalog::create_episode(Database& db, const std::string& title_
   const std::int64_t now = now_ms();
   Transaction tx(db);
   db.prepare(
-        "INSERT INTO episodes (id, title_id, season_number, episode_number, name, synopsis, runtime_seconds, has_still)"
-        " VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0);")
+        "INSERT INTO episodes (id, title_id, season_number, episode_number, name, synopsis, runtime_seconds, has_still,"
+        " status, origin, published_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9, ?10);")
       .bind(1, id.value)
       .bind(2, title_id)
       .bind(3, *season)
@@ -491,6 +528,9 @@ OwnerResult OwnerCatalog::create_episode(Database& db, const std::string& title_
       .bind(5, name.value)
       .bind(6, synopsis.value)
       .bind(7, runtime.value_or(0) * 60)
+      .bind(8, episode_status)
+      .bind(9, origin)
+      .bind(10, episode_status == "published" ? std::optional<std::int64_t>(now) : std::nullopt)
       .run();
   touch_title(db, title_id, now);
   audit(db, actor, now, "episode.created", title_id + "/" + id.value, name.value);
@@ -514,8 +554,31 @@ OwnerResult OwnerCatalog::update_episode(Database& db, const std::string& episod
     return OwnerResult::fail(400, "invalid_synopsis", "Synopsis must be at most 2000 characters.");
   }
   if (runtime && (*runtime < 0 || *runtime > 1000)) return OwnerResult::fail(400, "invalid_runtime", "Runtime must be 0-1000 minutes.");
+  const auto status = string_field(body, "status");
+  if (status.present && (!status.valid || (status.value != "published" && status.value != "draft"))) {
+    return OwnerResult::fail(400, "invalid_status", "Status must be published or draft.");
+  }
+  if (status.present && status.value == "published") {
+    const auto readiness = publication_readiness(db, *title_id, episode_id);
+    if (readiness.gated && !readiness.ready()) {
+      std::string missing;
+      for (const auto& m : readiness.missing) missing += (missing.empty() ? "" : " ") + m;
+      return OwnerResult::fail(409, "not_ready", "This episode cannot be published yet. " + missing);
+    }
+  }
   const std::int64_t now = now_ms();
   Transaction tx(db);
+  if (status.present) {
+    db.prepare("UPDATE episodes SET status = ?1 WHERE id = ?2;").bind(1, status.value).bind(2, episode_id).run();
+    if (status.value == "published") {
+      db.prepare("UPDATE episodes SET published_at = COALESCE(published_at, ?1) WHERE id = ?2;")
+          .bind(1, now)
+          .bind(2, episode_id)
+          .run();
+    }
+    audit(db, actor, now, status.value == "published" ? "episode.published" : "episode.unpublished",
+          *title_id + "/" + episode_id);
+  }
   if (name.present) db.prepare("UPDATE episodes SET name = ?1 WHERE id = ?2;").bind(1, name.value).bind(2, episode_id).run();
   if (synopsis.present) {
     db.prepare("UPDATE episodes SET synopsis = ?1 WHERE id = ?2;").bind(1, synopsis.value).bind(2, episode_id).run();
@@ -594,6 +657,7 @@ OwnerResult OwnerCatalog::add_source(Database& db, const json& body, const Acces
       .bind(6, position.value_or(10))
       .run();
   const auto id = db.last_insert_rowid();
+  clear_playback_check(db, title_id.value, episode);
   touch_title(db, title_id.value, now);
   // Record the origin only: full URLs can carry signed access tokens.
   audit(db, actor, now, "source.added", title_id.value + (episode ? "/" + *episode : ""),
@@ -604,11 +668,13 @@ OwnerResult OwnerCatalog::add_source(Database& db, const json& body, const Acces
 
 OwnerResult OwnerCatalog::update_source(Database& db, std::int64_t id, const json& body, const AccessIdentity& actor) {
   std::string title_id;
+  std::optional<std::string> source_episode;
   {
-    auto q = db.prepare("SELECT title_id FROM media_sources WHERE id = ?1;");
+    auto q = db.prepare("SELECT title_id, episode_id FROM media_sources WHERE id = ?1;");
     q.bind(1, id);
     if (!q.step()) return OwnerResult::fail(404, "not_found", "Source not found.");
     title_id = q.text(0);
+    if (!q.is_null(1)) source_episode = q.text(1);
   }
   const auto label = string_field(body, "label");
   bool bad = false;
@@ -622,7 +688,10 @@ OwnerResult OwnerCatalog::update_source(Database& db, std::int64_t id, const jso
   const std::int64_t now = now_ms();
   Transaction tx(db);
   if (label.present) db.prepare("UPDATE media_sources SET label = ?1 WHERE id = ?2;").bind(1, label.value).bind(2, id).run();
-  if (position) db.prepare("UPDATE media_sources SET position = ?1 WHERE id = ?2;").bind(1, *position).bind(2, id).run();
+  if (position) {
+    db.prepare("UPDATE media_sources SET position = ?1 WHERE id = ?2;").bind(1, *position).bind(2, id).run();
+    clear_playback_check(db, title_id, source_episode);  // A different source may now play first.
+  }
   touch_title(db, title_id, now);
   audit(db, actor, now, "source.updated", title_id, "#" + std::to_string(id));
   tx.commit();
@@ -631,15 +700,18 @@ OwnerResult OwnerCatalog::update_source(Database& db, std::int64_t id, const jso
 
 OwnerResult OwnerCatalog::delete_source(Database& db, std::int64_t id, const AccessIdentity& actor) {
   std::string title_id;
+  std::optional<std::string> source_episode;
   {
-    auto q = db.prepare("SELECT title_id FROM media_sources WHERE id = ?1;");
+    auto q = db.prepare("SELECT title_id, episode_id FROM media_sources WHERE id = ?1;");
     q.bind(1, id);
     if (!q.step()) return OwnerResult::fail(404, "not_found", "Source not found.");
     title_id = q.text(0);
+    if (!q.is_null(1)) source_episode = q.text(1);
   }
   const std::int64_t now = now_ms();
   Transaction tx(db);
   db.prepare("DELETE FROM media_sources WHERE id = ?1;").bind(1, id).run();
+  clear_playback_check(db, title_id, source_episode);
   touch_title(db, title_id, now);
   audit(db, actor, now, "source.removed", title_id, "#" + std::to_string(id));
   tx.commit();
