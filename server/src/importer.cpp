@@ -48,6 +48,7 @@ struct TitleSpec {
   std::string maturity_rating = "NR";
   std::vector<std::string> genres;
   bool featured = false;
+  std::optional<std::string> backdrop_focus;  // "x y"; absent keeps the current value.
   fs::path poster;
   fs::path backdrop;
   fs::path video;  // Movies only.
@@ -110,6 +111,11 @@ TitleSpec parse_spec(const fs::path& folder) {
   t.year = j["year"].get<int>();
   t.maturity_rating = j.value("maturityRating", std::string("NR"));
   t.featured = j.value("featured", false);
+  if (j.contains("backdropFocus")) {
+    const auto focus = parse_backdrop_focus(j["backdropFocus"]);
+    if (!focus) invalid("\"backdropFocus\" must be {\"x\": 0-100, \"y\": 0-100} (percent of the backdrop).");
+    t.backdrop_focus = *focus;
+  }
   if (j.contains("genres")) {
     if (!j["genres"].is_array()) invalid("\"genres\" must be a list of text values.");
     for (const auto& g : j["genres"]) {
@@ -345,9 +351,11 @@ ImportResult import_title(const Config& config, Database& db, const fs::path& fo
   Transaction tx(db);
   db.prepare(
         "INSERT INTO titles (id, kind, name, synopsis, year, maturity_rating, runtime_seconds, featured, created_at,"
-        " updated_at, published_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?9)"
+        " updated_at, published_at, backdrop_focus) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?9, COALESCE(?10, ''))"
         " ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, name = excluded.name, synopsis = excluded.synopsis,"
-        " year = excluded.year, maturity_rating = excluded.maturity_rating,"
+        " year = excluded.year, maturity_rating = excluded.maturity_rating, "
+        // A focal point set in the Owner Panel survives a re-import without one.
+        " backdrop_focus = CASE WHEN ?10 IS NULL THEN titles.backdrop_focus ELSE excluded.backdrop_focus END,"
         " runtime_seconds = excluded.runtime_seconds, featured = excluded.featured, updated_at = excluded.updated_at,"
         // A re-import keeps the original publication date (and the owner's draft status).
         " published_at = CASE WHEN titles.status = 'published' THEN COALESCE(titles.published_at, excluded.published_at)"
@@ -361,6 +369,7 @@ ImportResult import_title(const Config& config, Database& db, const fs::path& fo
       .bind(7, movie_media ? std::optional<std::int64_t>(movie_media->runtime_seconds) : std::nullopt)
       .bind(8, spec.featured ? 1 : 0)
       .bind(9, now)
+      .bind(10, spec.backdrop_focus)
       .run();
   // Replace only what the importer owns. Owner Panel changes survive a re-import:
   // remote sources, uploaded captions, episodes added in the panel, publication status,

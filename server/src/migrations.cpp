@@ -347,6 +347,12 @@ CREATE TABLE discovery_state (
 );
 INSERT INTO discovery_state (id) VALUES (1);
 )SQL"},
+      {5, "add a focal point for each backdrop", R"SQL(
+-- Where the subject of the backdrop sits, as "x y" percentages of its width and height
+-- (for example "62 35"). Empty means the default crop. Phones crop the wide image to a
+-- tall frame around this point so a face stays in view.
+ALTER TABLE titles ADD COLUMN backdrop_focus TEXT NOT NULL DEFAULT '';
+)SQL"},
   };
   return list;
 }

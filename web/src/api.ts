@@ -10,6 +10,11 @@ export interface Artwork {
   height: number;
 }
 
+export interface FocalPoint {
+  x: number;
+  y: number;
+}
+
 export interface TitleSummary {
   id: string;
   kind: 'movie' | 'series';
@@ -22,6 +27,8 @@ export interface TitleSummary {
   /** null when the owner chose "no artwork"; the app shows a designed placeholder. */
   poster: Artwork | null;
   backdrop: Artwork | null;
+  /** Where the subject of the backdrop sits (percent); null means the default crop. */
+  backdropFocus?: FocalPoint | null;
   runtimeMinutes?: number;
   seasonCount?: number;
   episodeCount?: number;
@@ -170,6 +177,9 @@ export const api = {
   genres: () => request<Genre[]>('/api/catalog/genres'),
   titles: (params: { q?: string; type?: string; genre?: string; sort?: string; limit?: number; offset?: number }) =>
     request<TitleList>(`/api/catalog/titles${query(params)}`),
+  /** Live search for the header: a few results; pass a signal to cancel stale requests. */
+  search: (q: string, signal?: AbortSignal) =>
+    request<TitleList>(`/api/catalog/titles${query({ q, limit: 8 })}`, { signal }),
   title: (id: string) => request<TitleDetail>(`/api/catalog/titles/${encodeURIComponent(id)}`),
   playback: (titleId: string, episodeId?: string) =>
     request<PlaybackInfo>(`/api/playback/${encodeURIComponent(titleId)}${query({ episode: episodeId })}`),

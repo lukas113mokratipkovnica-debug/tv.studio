@@ -10,11 +10,31 @@ dashboard are UTC.
 
 ## Brand
 - Name: MILF Studios. Future production URL: https://tv.milf-studios.com
-- Exact footer credits, two lines: `Developed by Lucas Advanced Technologies` and
-  `Special credits to MILF COMMUNITY`
+- Exact footer credits: `Developed by Lucas`, and `Special credits to MILF Community` as the
+  very last line of the footer (`web/src/components/Footer.tsx`; tests check both)
 - Colors: midnight `#080E16` background, ice-blue `#8EDFFF` accents, cool-white `#EFF8FF` text.
   Restrained glow only on primary actions and focus states. Transitions 150–220 ms,
-  opacity/transform only, and respect `prefers-reduced-motion`.
+  opacity/transform only, and respect `prefers-reduced-motion`. Deliberate exceptions:
+  header slide 240 ms, the search field's clip reveal 280 ms, and the scroll reveal
+  (~0.5 s with a 2.5 px blur). Silver (`--edge`) is the edge light on floating surfaces.
+
+## Floating header, search, scroll reveal (do not break)
+- Header (`Header.tsx`, `lib/autoHideHeader.ts`): fixed and inset, safe-area aware; hides
+  after 28 px down, shows after 10 px up, always visible near the top, while search is open
+  (`.is-searching`) or with `:focus-within`. Only `data-hidden` is toggled; CSS animates
+  transform/opacity. Content offsets by `--masthead-space`; the home hero and title page
+  run under it.
+- Search (`HeaderSearch.tsx`): icon at the far right (`nav-search`), field revealed right to
+  left with `clip-path`, focused inside the same tap (`flushSync`, needed for the iPhone
+  keyboard). Requests are aborted and sequenced so stale responses never win. Escape
+  returns focus to the icon. Must fit at 320 px (input, clear, close).
+- Scroll reveal (`lib/reveal.ts`, `[data-reveal]` in styles.css): one shared
+  IntersectionObserver, a 64–80 px band, one layout read per block at mount, never on the
+  hero, footer, player or dialogs; focus reveals at once; reduced motion disables it.
+- Hero focal point: `backdropFocus` (`{x, y}` percent) from `title.json` or the owner
+  PATCH, stored in `titles.backdrop_focus` (migration 5); Stage and the title page use it as
+  `--focus-x/--focus-y`.
+- Tests: `tests/e2e/header.spec.ts`, `tests/e2e/header-mobile.spec.ts`.
 
 ## Hidden Private Access entrance (do not break)
 Only the **F** in the header wordmark opens the **Private Access** dialog: double-click
@@ -26,7 +46,8 @@ generic message. `/admin` shows the same form for bookmarks. Keep the wordmark v
 continuous (same font run, no horizontal padding), keep `touch-action: manipulation` on
 the F only, and never add private links to public navigation. Implementation:
 `web/src/components/Wordmark.tsx`, `web/src/private/`; tests: `tests/e2e/private.spec.ts`,
-`tests/e2e/owner.spec.ts`, and `tests/e2e/mobile.spec.ts`.
+`tests/e2e/owner.spec.ts`, `tests/e2e/mobile.spec.ts`, and `tests/e2e/header*.spec.ts`
+(F after closing search).
 
 ## First-visit intro (do not break)
 `web/src/lib/intro.ts` (main bundle) decides before React renders: public pages only, once
@@ -70,4 +91,6 @@ the flag through `storageState` in `playwright.config.ts`; `tests/e2e/intro.spec
 ## Rules
 - Never commit `.env`, real passwords, or media in `imports/`.
 - Tests always use an isolated database (`scripts/run-e2e.mjs`, `scripts/load-test.mjs`).
+  The e2e API listens on `TEST_API_PORT` (default 18080): stop any other server on that port
+  first, or set another port, or sign-in tests hit the wrong database.
 - Keep README.md, `.env.example`, `.env.production.example`, and the code consistent.

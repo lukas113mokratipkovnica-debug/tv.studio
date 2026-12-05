@@ -9,6 +9,7 @@
   "featured": false,
   "poster": "poster.jpg",
   "backdrop": "backdrop.jpg",
+  "backdropFocus": { "x": 58, "y": 62 },
   "video": "video.mp4",
   "hls": false,
   "captions": [{ "file": "captions.en.vtt", "language": "en-US", "label": "English", "default": true }]

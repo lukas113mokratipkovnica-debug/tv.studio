@@ -5,6 +5,45 @@ the Claude Code cloud workspace (Linux, Chromium 1.63 build) against **isolated 
 instances**: a temporary database and media folder under `var/test/`, and random owner and
 moderator passwords that exist only in the test process's memory.
 
+## Cinematic redesign: floating header, header search, scroll reveal (2026-12-05)
+
+Before/after homepage at 320, 390, 768 and 1440 px: `docs/redesign/before/`,
+`docs/redesign/after/`. Recording (iPhone 13 profile, Chromium emulation):
+`docs/redesign/recording/redesign-iphone.mp4`, with stills of each state in the same folder
+(shelf arriving soft → sharp, header hidden → back on scroll up, search opening to the left,
+live results for a real title).
+
+| Check | Result |
+|---|---|
+| C++ unit tests | **39 passed** (new: backdrop focal point parsing) |
+| Playwright (`npm test`, isolated database) | **97 passed**, 0 failed, 2 skipped by design (desktop Chromium + iPhone 13 profile on Chromium) |
+| New header/search/reveal tests (`header.spec.ts`, `header-mobile.spec.ts`) | **20 passed**: header hide/show with thresholds and rapid direction changes, focus keeps it visible, no content shift; search opens leftward with the icon's right edge anchored and the logo still; live results, ArrowUp/Down + Enter, empty state, clear, Escape returns focus to the icon, outside tap closes; a stale slow response never replaces newer results; "Still searching…" after 2.5 s; hidden F works after search closes (mouse and double-tap); fits at 320 and 390 px (input, clear, close, no overlap); reveal: soft only below the band, sharp after crossing, once per visit, fast jump to the bottom leaves nothing soft, keyboard focus reveals at once, reduced motion never soft |
+| No horizontal overflow | `/`, browse, search, two title pages and the player at 320, 390, 768, 1440 px: 0 px |
+| Credits | "Developed by Lucas"; "Special credits to MILF Community" is the last footer line; old text appears nowhere; both at least 15 px, full contrast |
+| Intro → home | At the 10 s deadline: hero image already decoded, header in place, scroll position and hero position unchanged (0 → 0), page un-inerted; intro tests all pass |
+| Text contrast over the brightest artwork | Northbound Signal (mean luminance highest of the demo backdrops) forced into the hero; worst case against the brightest pixel behind each text box: title 12.8:1 (390) / 9.0:1 (1440), synopsis 15.0 / 12.5, meta line 14.6 / 11.0, kicker 7.7 / 6.4 (was 3.4 before a fix) |
+| WebKit | **Not run**: WebKit is not installed in this workspace and installing browsers is not allowed here. Mobile results are Chromium with the iPhone 13 profile (emulation), not Safari or a physical iPhone |
+
+### Scroll performance (emulation, not a physical device)
+
+Same conditions before and after: Chromium, iPhone 13 profile, CPU throttled 4×, home page,
+four fast synthetic flicks (down 1400, down 1400, up 1200, up 1600 px at 4000 px/s), traced.
+Three runs each; per-run totals over the ~4.6 s gesture.
+
+| | Frame time median / p95 / max | Frames over 33 ms | Main-thread paint | Raster | Style recalc |
+|---|---|---|---|---|---|
+| Before | 16.7 / 16.7 / 16.8 ms | 0, 0, 0 | 37–49 ms | 3–5 ms | 0 ms |
+| After | 16.7 / 16.8 / 16.8–33.4 ms | 0, 0, 0 (one 33 ms frame in one run) | 100–119 ms | 16–17 ms | 44–64 ms |
+| After, reveal blur disabled | 16.7 / 16.8 / 16.8–33.4 ms | 1, 0, 0 | 79–80 ms | 15–18 ms | 40–45 ms |
+| After, header backdrop blur disabled | 16.7 / 16.8 / 16.8–33.4 ms | 1, 0, 0 | 108–124 ms | 17–20 ms | 48–59 ms |
+
+Reading: the frame rate holds at 60 fps; the redesign costs roughly 0.4 ms of extra paint per
+frame (the reveal's 2.5 px blur about a third of it, the header's backdrop blur little).
+Isolated 33 ms frames appear with and without the blur, so the blur is not the cause of
+stutter and was kept. Style recalculation comes from the reveal state changes and the
+header toggling `data-hidden` (once per direction change, not per frame). A physical
+iPhone was not available; Safari's compositor may behave differently.
+
 ## Final launch check (2026-12-05)
 
 Tested commit: the commit that adds this section (parent `238d704`), branch

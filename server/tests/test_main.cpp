@@ -137,6 +137,22 @@ TEST(validates_slugs_and_client_ids) {
   EXPECT(!is_valid_client_id("has space in it"));
 }
 
+TEST(parses_backdrop_focal_points) {
+  using nlohmann::json;
+  EXPECT(parse_backdrop_focus(json{{"x", 36}, {"y", 74}}) == std::optional<std::string>("36 74"));
+  EXPECT(parse_backdrop_focus(json{{"x", 12.6}, {"y", 0}}) == std::optional<std::string>("13 0"));
+  EXPECT(parse_backdrop_focus(json(nullptr)) == std::optional<std::string>(""));
+  EXPECT(!parse_backdrop_focus(json{{"x", 101}, {"y", 50}}));
+  EXPECT(!parse_backdrop_focus(json{{"x", -1}, {"y", 50}}));
+  EXPECT(!parse_backdrop_focus(json{{"x", "50"}, {"y", 50}}));
+  EXPECT(!parse_backdrop_focus(json{{"x", 50}}));
+  EXPECT(!parse_backdrop_focus(json("50% 50%")));
+  EXPECT(backdrop_focus_json("36 74") == (json{{"x", 36}, {"y", 74}}));
+  EXPECT(backdrop_focus_json("").is_null());
+  EXPECT(backdrop_focus_json("36 74 9").is_null());
+  EXPECT(backdrop_focus_json("200 10").is_null());
+}
+
 TEST(encodes_tokens) {
   EXPECT_EQ(base64url("f"), std::string("Zg"));
   EXPECT_EQ(base64url("fo"), std::string("Zm8"));

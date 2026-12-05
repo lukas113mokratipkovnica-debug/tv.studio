@@ -1,5 +1,6 @@
 import { useRef, type KeyboardEvent, type ReactNode } from 'react';
 
+import { useReveal } from '../lib/reveal';
 import { Icon } from './Icon';
 
 interface Props {
@@ -19,10 +20,13 @@ interface Props {
  */
 export function Row({ id, title, children, variant = 'poster', action, kicker }: Props) {
   const trackRef = useRef<HTMLDivElement>(null);
+  const sectionRef = useRef<HTMLElement>(null);
   const headingId = `row-${id}`;
+  // Shelves below the opening view settle into place as they cross the reveal band.
+  useReveal(sectionRef);
 
-  const focusable = () =>
-    Array.from(trackRef.current?.querySelectorAll<HTMLElement>(':scope > * > a, :scope > a') ?? []);
+  // Each item marks its main link with data-row-item; arrow keys move between those.
+  const focusable = () => Array.from(trackRef.current?.querySelectorAll<HTMLElement>('[data-row-item]') ?? []);
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     const items = focusable();
@@ -47,7 +51,7 @@ export function Row({ id, title, children, variant = 'poster', action, kicker }:
   };
 
   return (
-    <section className={`row row--${variant}`} aria-labelledby={headingId} data-testid={`row-${id}`}>
+    <section ref={sectionRef} className={`row row--${variant}`} aria-labelledby={headingId} data-testid={`row-${id}`}>
       <div className="row__header">
         <div className="row__heading">
           {kicker && <p className="kicker">{kicker}</p>}

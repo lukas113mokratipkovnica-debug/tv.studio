@@ -22,8 +22,8 @@
   gap: 8px 16px;
   padding: 10px var(--gutter);
   background: rgba(8, 14, 22, 0.9);
-  backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--line);
 }
 

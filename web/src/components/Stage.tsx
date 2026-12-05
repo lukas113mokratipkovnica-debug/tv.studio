@@ -1,6 +1,6 @@
-import { useState, type ReactNode } from 'react';
+import { useState, type CSSProperties, type ReactNode } from 'react';
 
-import type { Artwork } from '../api';
+import type { Artwork, FocalPoint } from '../api';
 
 interface Props {
   testId: string;
@@ -13,8 +13,10 @@ interface Props {
   heading: string;
   lines: string[];
   synopsis?: string;
-  /** 0-100: how much has been watched (resume stage). */
-  progress?: number;
+  /** Where the subject of the wide artwork sits; phones crop around it. */
+  focus?: FocalPoint | null;
+  /** 0-1: how much has been watched (resume stage), with a readable description. */
+  progress?: { fraction: number; text: string };
   primary: ReactNode;
   secondary?: ReactNode;
   footer?: ReactNode;
@@ -23,17 +25,43 @@ interface Props {
 const PORTRAIT_QUERY = '(max-width: 699px)';
 
 /**
- * The home page's opening image. On phones it is a tall crop of the artwork, focused on
- * the subject, with the main action at the bottom within thumb reach; on wider
- * screens the backdrop runs edge to edge with the text set against its darkest side.
+ * A precise playback progress line: the fill is scaled, not rounded to whole percents.
  */
-export function Stage({ testId, variant, landscape, portrait, kicker, heading, lines, synopsis, progress, primary, secondary, footer }: Props) {
+export function ProgressLine({ fraction, text, className = '' }: { fraction: number; text: string; className?: string }) {
+  const clamped = Math.min(1, Math.max(0, fraction));
+  return (
+    <span
+      className={`progress-line ${className}`}
+      role="progressbar"
+      aria-label="Watched"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={Math.round(clamped * 100)}
+      aria-valuetext={text}
+      style={{ '--progress': clamped.toFixed(4) } as CSSProperties}
+      data-testid="progress-line"
+    >
+      <span className="progress-line__fill" />
+    </span>
+  );
+}
+
+/**
+ * The home page's opening frame, composed like a film poster. On phones the artwork fills
+ * the top of the screen, cropped around the title's focal point, and the title, a short
+ * synopsis and the main action sit below it within thumb reach. On wider screens the
+ * artwork runs edge to edge. Either way the text sits on a local dark gradient, so the
+ * rest of the image keeps its color.
+ */
+export function Stage({ testId, variant, landscape, portrait, focus, kicker, heading, lines, synopsis, progress, primary, secondary, footer }: Props) {
   const [failed, setFailed] = useState(false);
   const wide = landscape ?? portrait;
   const tall = portrait ?? landscape;
+  // The focal point positions the crop (CSS custom properties, set through the CSSOM).
+  const focusStyle = focus ? ({ '--focus-x': `${focus.x}%`, '--focus-y': `${focus.y}%` } as CSSProperties) : undefined;
   return (
     <section className={`stage stage--${variant}`} aria-labelledby="stage-title" data-testid={testId}>
-      <div className="stage__art">
+      <div className="stage__art" style={focusStyle}>
         {wide && !failed ? (
           <picture>
             {tall && tall !== wide && <source media={PORTRAIT_QUERY} srcSet={tall.srcSet || tall.src} sizes="100vw" />}
@@ -64,11 +92,7 @@ export function Stage({ testId, variant, landscape, portrait, kicker, heading, l
             {line}
           </p>
         ))}
-        {progress !== undefined && (
-          <span className="progress-line progress-line--stage" role="progressbar" aria-label="Watched" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}>
-            <span className="progress-line__fill" style={{ width: `${progress}%` }} />
-          </span>
-        )}
+        {progress && <ProgressLine fraction={progress.fraction} text={progress.text} className="progress-line--stage" />}
         {synopsis && <p className="stage__synopsis">{synopsis}</p>}
         <div className="stage__actions">
           {primary}

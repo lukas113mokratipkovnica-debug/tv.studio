@@ -256,10 +256,11 @@ OwnerResult OwnerCatalog::title_detail(Database& db, const std::string& id) {
   if (!title) return OwnerResult::fail(404, "not_found", "Title not found.");
   json& t = *title;
   {
-    auto q = db.prepare("SELECT poster_mode, poster_url, backdrop_mode, backdrop_url FROM titles WHERE id = ?1;");
+    auto q = db.prepare("SELECT poster_mode, poster_url, backdrop_mode, backdrop_url, backdrop_focus FROM titles WHERE id = ?1;");
     q.bind(1, id);
     q.step();
     t["artwork"] = {{"posterMode", q.text(0)}, {"posterUrl", q.text(1)}, {"backdropMode", q.text(2)}, {"backdropUrl", q.text(3)}};
+    t["backdropFocus"] = backdrop_focus_json(q.text(4));
   }
   {
     auto q = db.prepare("SELECT origin FROM titles WHERE id = ?1;");
@@ -357,6 +358,13 @@ OwnerResult OwnerCatalog::update_title(Database& db, const std::string& id, cons
   if (runtime && (*runtime < 0 || *runtime > 1000 || kind != "movie")) {
     return OwnerResult::fail(400, "invalid_runtime", "Runtime (movies only) must be 0-1000 minutes.");
   }
+  std::optional<std::string> focus;
+  if (body.contains("backdropFocus")) {
+    focus = parse_backdrop_focus(body["backdropFocus"]);
+    if (!focus) {
+      return OwnerResult::fail(400, "invalid_focus", "backdropFocus must be null or {x, y} percentages from 0 to 100.");
+    }
+  }
   std::optional<bool> featured;
   if (body.contains("featured")) {
     if (!body["featured"].is_boolean()) return OwnerResult::fail(400, "invalid_featured", "featured must be true or false.");
@@ -399,6 +407,10 @@ OwnerResult OwnerCatalog::update_title(Database& db, const std::string& id, cons
   if (runtime) {
     db.prepare("UPDATE titles SET runtime_seconds = ?1 WHERE id = ?2;").bind(1, *runtime * 60).bind(2, id).run();
     changed.push_back("runtime");
+  }
+  if (focus) {
+    db.prepare("UPDATE titles SET backdrop_focus = ?1 WHERE id = ?2;").bind(1, *focus).bind(2, id).run();
+    changed.push_back("backdrop focus");
   }
   if (featured) {
     // One featured title at a time keeps the home page hero unambiguous.

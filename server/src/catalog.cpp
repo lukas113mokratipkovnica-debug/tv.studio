@@ -1,5 +1,6 @@
 #include "catalog.hpp"
 
+#include <cstdio>
 #include <variant>
 #include <vector>
 
@@ -11,6 +12,27 @@ const std::string kMediaPrefix = "/media/";
 }  // namespace
 
 const std::string& media_prefix() { return kMediaPrefix; }
+
+json backdrop_focus_json(const std::string& stored) {
+  int x = -1;
+  int y = -1;
+  char extra = 0;
+  if (std::sscanf(stored.c_str(), "%d %d %c", &x, &y, &extra) != 2) return nullptr;
+  if (x < 0 || x > 100 || y < 0 || y > 100) return nullptr;
+  return {{"x", x}, {"y", y}};
+}
+
+std::optional<std::string> parse_backdrop_focus(const json& value) {
+  if (value.is_null()) return std::string();
+  if (!value.is_object() || !value.contains("x") || !value.contains("y")) return std::nullopt;
+  const auto& x = value["x"];
+  const auto& y = value["y"];
+  if (!x.is_number() || !y.is_number()) return std::nullopt;
+  const double fx = x.get<double>();
+  const double fy = y.get<double>();
+  if (!(fx >= 0 && fx <= 100 && fy >= 0 && fy <= 100)) return std::nullopt;
+  return std::to_string(static_cast<int>(fx + 0.5)) + " " + std::to_string(static_cast<int>(fy + 0.5));
+}
 
 namespace {
 
@@ -82,7 +104,7 @@ constexpr const char* kSummaryColumns =
     "t.id, t.kind, t.name, t.synopsis, t.year, t.maturity_rating, t.runtime_seconds, t.featured,"
     " (SELECT COUNT(DISTINCT season_number) FROM episodes e WHERE e.title_id = t.id AND e.status = 'published'),"
     " (SELECT COUNT(*) FROM episodes e WHERE e.title_id = t.id AND e.status = 'published'),"
-    " t.status, t.poster_mode, t.poster_url, t.backdrop_mode, t.backdrop_url, t.artwork_version, t.published_at";
+    " t.status, t.poster_mode, t.poster_url, t.backdrop_mode, t.backdrop_url, t.artwork_version, t.published_at, t.backdrop_focus";
 
 // A title can be played: a movie has a source; a series has a published episode with one.
 constexpr const char* kPlayable =
@@ -106,6 +128,7 @@ json summary_from_row(Database& db, const Statement& q) {
             {"genres", genres_for(db, id)},
             {"poster", artwork(id, "poster", q.text(11), q.text(12), q.int64(15))},
             {"backdrop", artwork(id, "backdrop", q.text(13), q.text(14), q.int64(15))},
+            {"backdropFocus", backdrop_focus_json(q.text(17))},
             {"publishedAt", q.is_null(16) ? json(nullptr) : json(q.int64(16))}};
   if (kind == "movie") {
     j["runtimeMinutes"] = q.is_null(6) ? 0 : (q.int64(6) + 59) / 60;

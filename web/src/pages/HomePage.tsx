@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
 
-import { api, episodeCode, watchPath, type NewEpisode, type TitleSummary } from '../api';
+import { api, episodeCode, watchPath, type FocalPoint, type HomeData, type NewEpisode, type TitleSummary } from '../api';
 import { Artwork } from '../components/Artwork';
 import { Icon } from '../components/Icon';
 import { PosterCard } from '../components/PosterCard';
 import { Row, RowItem } from '../components/Row';
-import { Stage } from '../components/Stage';
+import { ProgressLine, Stage } from '../components/Stage';
 import { EmptyState, ErrorState } from '../components/Status';
 import { formatClock, formatRuntime, LOCALE } from '../lib/format';
 import { summaryTarget } from '../lib/playTarget';
@@ -28,8 +28,11 @@ function warmUp(titleId: string, episodeId?: string) {
 }
 
 /** Returning viewers: the exact episode and position to pick up from. */
-function ResumeStage({ entry }: { entry: ProgressEntry }) {
-  const percent = Math.min(100, Math.max(2, Math.round((entry.position / entry.duration) * 100)));
+function watchedText(entry: ProgressEntry): string {
+  return `${formatClock(entry.position)} of ${formatClock(entry.duration)} watched`;
+}
+
+function ResumeStage({ entry, focus }: { entry: ProgressEntry; focus?: FocalPoint | null }) {
   const path = watchPath(entry.titleId, entry.episodeId);
   return (
     <Stage
@@ -37,13 +40,14 @@ function ResumeStage({ entry }: { entry: ProgressEntry }) {
       variant="resume"
       landscape={entry.backdrop}
       portrait={null}
+      focus={focus}
       kicker="Pick up where you left off"
       heading={entry.titleName}
       lines={[
         entry.episodeLabel ?? 'Film',
         `Stopped at ${formatClock(entry.position)} of ${formatClock(entry.duration)}`,
       ]}
-      progress={percent}
+      progress={{ fraction: entry.position / entry.duration, text: watchedText(entry) }}
       primary={
         <Link
           to={path}
@@ -84,6 +88,7 @@ function FeatureStage({ title }: { title: TitleSummary }) {
       // Posters usually carry their own title text, which would collide with the heading;
       // phones get a portrait crop of the backdrop instead (the poster only when there is none).
       portrait={title.backdrop ? null : title.poster}
+      focus={title.backdrop ? title.backdropFocus : null}
       kicker={title.kind === 'movie' ? 'Featured film' : 'Featured series'}
       heading={title.name}
       lines={[details.join(' · ')]}
@@ -117,20 +122,18 @@ function FeatureStage({ title }: { title: TitleSummary }) {
 }
 
 function ResumeCard({ entry }: { entry: ProgressEntry }) {
-  const percent = Math.min(100, Math.max(2, Math.round((entry.position / entry.duration) * 100)));
   const left = Math.max(0, entry.duration - entry.position);
   return (
     <div className="still-card still-card--resume" data-testid="continue-card" data-title-id={entry.titleId}>
       <Link
         to={watchPath(entry.titleId, entry.episodeId)}
         className="still-card__link"
+        data-row-item=""
         aria-label={`Resume ${entry.titleName}${entry.episodeLabel ? `, ${entry.episodeLabel}` : ''} at ${formatClock(entry.position)}`}
       >
         <span className="still-card__frame">
           <Artwork image={entry.backdrop} alt="" sizes="(min-width: 768px) 320px, 72vw" fallbackLabel={entry.titleName} />
-          <span className="progress-line" role="progressbar" aria-label="Watched" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
-            <span className="progress-line__fill" style={{ width: `${percent}%` }} />
-          </span>
+          <ProgressLine fraction={entry.position / entry.duration} text={watchedText(entry)} />
         </span>
         <span className="still-card__kicker">{entry.episodeLabel ?? 'Film'}</span>
         <span className="still-card__name">{entry.titleName}</span>
@@ -156,6 +159,7 @@ function EpisodeCard({ episode }: { episode: NewEpisode }) {
       <Link
         to={watchPath(episode.titleId, episode.id)}
         className="still-card__link"
+        data-row-item=""
         aria-label={`Play ${episode.titleName}, ${episodeCode(episode)} ${episode.name}`}
         onPointerEnter={() => warmUp(episode.titleId, episode.id)}
         onFocus={() => warmUp(episode.titleId, episode.id)}
@@ -197,6 +201,12 @@ function HomeSkeleton() {
   );
 }
 
+/** The focal point of a title's backdrop, when the home data includes the title. */
+function focusFor(data: HomeData, titleId: string): FocalPoint | null {
+  const all = [data.featured, ...data.recentlyAdded, ...data.rows.flatMap((row) => row.titles)];
+  return all.find((title) => title?.id === titleId)?.backdropFocus ?? null;
+}
+
 export default function HomePage() {
   useDocumentTitle(undefined);
   const { data, error, loading, reload } = useAsync(() => api.home(), []);
@@ -210,7 +220,7 @@ export default function HomePage() {
   const hasTitles = data.rows.some((row) => row.titles.length > 0);
   return (
     <div className="home">
-      {current ? <ResumeStage entry={current} /> : data.featured && <FeatureStage title={data.featured} />}
+      {current ? <ResumeStage entry={current} focus={focusFor(data, current.titleId)} /> : data.featured && <FeatureStage title={data.featured} />}
       <div className={`home__shelves${current || data.featured ? '' : ' home__shelves--bare'}`}>
         {earlier.length > 0 && (
           <Row id="continue-watching" title="Continue Watching" variant="landscape">

@@ -156,11 +156,11 @@ test.describe('Touch (emulated mobile)', () => {
     await page.goto('/');
     await noHorizontalScroll(page);
     await page.getByTestId('nav-search').tap();
-    await expect(page).toHaveURL(/\/search$/);
-    await page.getByTestId('search-input').fill('lanterns');
-    await expect(page.getByTestId('results').getByTestId('poster-card')).toHaveCount(1);
+    await expect(page.getByTestId('header-search-input')).toBeFocused();
+    await page.getByTestId('header-search-input').fill('lanterns');
+    await expect(page.getByTestId('header-search-result')).toHaveCount(1);
     await noHorizontalScroll(page);
-    await page.getByTestId('results').getByTestId('poster-card').tap();
+    await page.getByTestId('header-search-result').tap();
     await expect(page.getByTestId('title-page')).toBeVisible();
     await noHorizontalScroll(page);
     await page.getByTestId('play-button').tap();
@@ -168,6 +168,7 @@ test.describe('Touch (emulated mobile)', () => {
     await noHorizontalScroll(page);
     // The masthead navigation stays in reach at 390 px.
     await page.goto('/');
+    await expect(page.getByTestId('masthead')).not.toHaveAttribute('data-hidden');
     await expect(page.getByTestId('nav-films')).toBeVisible();
     await expect(page.getByTestId('nav-series')).toBeVisible();
   });

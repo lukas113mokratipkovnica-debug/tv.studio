@@ -284,10 +284,17 @@ test.describe('First-visit intro', () => {
   test('footer shows both credit lines', async ({ page }) => {
     await page.goto('/');
     await page.keyboard.press('Escape');
-    const credits = page.getByTestId('footer-credits');
-    await credits.scrollIntoViewIfNeeded();
-    await expect(credits.getByText('Developed by Lucas Advanced Technologies', { exact: true })).toBeVisible();
-    await expect(credits.getByText('Special credits to MILF COMMUNITY', { exact: true })).toBeVisible();
+    const last = page.getByTestId('footer-community');
+    await last.scrollIntoViewIfNeeded();
+    await expect(page.getByTestId('footer-developer')).toHaveText('Developed by Lucas');
+    await expect(page.getByTestId('footer-developer')).toBeVisible();
+    await expect(last).toHaveText('Special credits to MILF Community');
+    await expect(last).toBeVisible();
+    // Legible: full-size text, never clipped.
+    for (const id of ['footer-developer', 'footer-community']) {
+      const size = await page.getByTestId(id).evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+      expect(size).toBeGreaterThanOrEqual(14);
+    }
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(overflow).toBe(0);
   });

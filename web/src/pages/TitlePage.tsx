@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { Link, useParams } from 'react-router';
 
 import { api, ApiError, watchPath, type Episode, type TitleDetail } from '../api';
@@ -10,6 +10,7 @@ import { formatRuntime } from '../lib/format';
 import { detailTarget } from '../lib/playTarget';
 import { prefetchPlayback, prefetchWatchChunk } from '../lib/prefetch';
 import { getProgress, isFinished, latestEpisode, subscribeProgress } from '../lib/progress';
+import { useReveal } from '../lib/reveal';
 import { useAsync, useDocumentTitle } from '../lib/useAsync';
 
 function useProgressVersion(): number {
@@ -21,15 +22,16 @@ function useProgressVersion(): number {
 function EpisodeCard({ titleId, episode, isTarget }: { titleId: string; episode: Episode; isTarget: boolean }) {
   const progress = getProgress(titleId, episode.id);
   const finished = progress && isFinished(progress);
-  const percent = progress && progress.duration > 0 ? Math.min(100, Math.round((progress.position / progress.duration) * 100)) : 0;
+  const fraction = progress && progress.duration > 0 ? Math.min(1, progress.position / progress.duration) : 0;
+  const percent = Math.round(fraction * 100);
   const state = finished ? 'Watched' : isTarget ? (percent > 0 ? 'In progress' : 'Up next') : '';
   const body = (
     <>
       <span className="episode-row__still">
         <Artwork image={episode.still} alt="" sizes="(min-width: 900px) 220px, 34vw" fallbackLabel={`Episode ${episode.episode}`} />
-        {percent > 0 && !finished && (
-          <span className="progress-line" aria-hidden="true">
-            <span className="progress-line__fill" style={{ width: `${percent}%` }} />
+        {fraction > 0 && !finished && (
+          <span className="progress-line" aria-hidden="true" style={{ '--progress': fraction.toFixed(4) } as CSSProperties}>
+            <span className="progress-line__fill" />
           </span>
         )}
       </span>
@@ -88,6 +90,8 @@ function Synopsis({ text }: { text: string }) {
 function Episodes({ title, targetId }: { title: TitleDetail; targetId?: string }) {
   const [season, setSeason] = useState<number | undefined>(undefined);
   const seasonId = useId();
+  const sectionRef = useRef<HTMLElement>(null);
+  useReveal(sectionRef);
 
   useEffect(() => {
     if (!title.seasons?.length) return;
@@ -100,7 +104,7 @@ function Episodes({ title, targetId }: { title: TitleDetail; targetId?: string }
   if (!title.seasons || !current) return null;
   const list = current.episodes;
   return (
-    <section className="episodes" aria-labelledby="episodes-heading">
+    <section ref={sectionRef} className="episodes" aria-labelledby="episodes-heading">
       <div className="episodes__header">
         <h2 id="episodes-heading" className="section-title">
           Episodes
@@ -184,7 +188,11 @@ export default function TitlePage() {
   return (
     <article className="title-page" data-testid="title-page">
       <PlaybackWarmup titleId={title.id} episodeId={target.episode?.id} enabled={target.kind !== 'unavailable'} />
-      <div className="title-page__art" aria-hidden="true">
+      <div
+        className="title-page__art"
+        aria-hidden="true"
+        style={title.backdrop && title.backdropFocus ? ({ '--focus-x': `${title.backdropFocus.x}%`, '--focus-y': `${title.backdropFocus.y}%` } as CSSProperties) : undefined}
+      >
         <picture>
           {title.backdrop || title.poster ? (
             <img

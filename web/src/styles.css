@@ -1,6 +1,8 @@
 /* MILF Studios design system. Midnight #080E16, ice-blue #8EDFFF, cool-white #EFF8FF.
    Mobile-first. Glow is reserved for focus, progress and the selected/primary action.
-   Motion: 150-220 ms, opacity/transform only, disabled under prefers-reduced-motion. */
+   Motion: 150-220 ms, opacity/transform only, disabled under prefers-reduced-motion.
+   Deliberate exceptions: the header slide (240 ms), the search field's right-to-left
+   clip reveal (280 ms) and the scroll reveal (about 0.5 s, with a 2.5 px blur). */
 
 /* ---------- Tokens ---------- */
 @font-face {
@@ -63,7 +65,7 @@
   --fs-lg: 1.25rem;
   --fs-xl: 1.5625rem;
   --fs-2xl: clamp(1.75rem, 4.2vw, 2.5rem);
-  --fs-display: clamp(2.75rem, 9vw, 5.75rem);
+  --fs-display: clamp(3rem, 8.5vw + 0.5rem, 6.25rem);
   --fs-shelf: clamp(1.625rem, 3.4vw, 2.25rem);
 
   /* Spacing (4 px grid) */
@@ -87,7 +89,18 @@
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
   --t-fast: 150ms;
   --t: 200ms;
-  --header-h: 60px;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  /* Floating header: inset from the edges; content below it starts at --masthead-space. */
+  --masthead-inset: clamp(8px, 1.6vw, 20px);
+  --masthead-h: 56px;
+  --masthead-bottom: calc(var(--safe-top) + var(--masthead-inset) + var(--masthead-h));
+  --masthead-space: calc(var(--masthead-bottom) + 12px);
+  /* Silver: the edge light on floating surfaces. */
+  --edge: rgba(214, 226, 238, 0.16);
+  --edge-strong: rgba(214, 226, 238, 0.3);
   --dock-h: 76px;
   --safe-bottom: env(safe-area-inset-bottom, 0px);
 
@@ -234,6 +247,17 @@ p {
   outline: none;
 }
 
+/* The header floats over the page: content starts below it, except full-bleed artwork
+   (the home hero and the title page), which runs underneath. */
+.app-shell--full .app-main {
+  padding-top: var(--masthead-space);
+}
+
+.app-shell--full .home,
+.app-shell--full .title-page {
+  margin-top: calc(-1 * var(--masthead-space));
+}
+
 .page {
   padding: var(--s5) var(--gutter) var(--s7);
   max-width: 1440px;
@@ -251,26 +275,51 @@ p {
   overflow-wrap: anywhere;
 }
 
-/* ---------- Header, wordmark and navigation ---------- */
+/* ---------- Floating header, wordmark and navigation ---------- */
+/* A dark translucent bar floating over the artwork, inset from the screen edges and the
+   iPhone safe area. A thin silver edge catches the light; ice-blue marks focus only.
+   lib/autoHideHeader.ts toggles [data-hidden]; it never hides while search is open or
+   keyboard focus is inside the header. Fixed, so moving it never shifts the page. */
 .masthead {
-  position: sticky;
-  top: 0;
+  position: fixed;
   z-index: 40;
-  background: rgba(8, 14, 22, 0.94);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border-bottom: 1px solid var(--rule);
+  top: calc(var(--safe-top) + var(--masthead-inset));
+  left: 0;
+  right: 0;
+  width: min(1560px, calc(100% - 2 * var(--masthead-inset) - var(--safe-left) - var(--safe-right)));
+  margin-inline: auto;
+  transition:
+    transform 240ms var(--ease-out),
+    opacity 200ms var(--ease);
 }
 
-.masthead__inner {
+.masthead[data-hidden]:not(.is-searching):not(:focus-within) {
+  transform: translate3d(0, calc(-100% - var(--safe-top) - var(--masthead-inset) - 12px), 0);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.masthead__bar {
+  position: relative;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--s4);
-  padding: 0 var(--gutter);
-  min-height: 56px;
-  max-width: 1600px;
-  margin: 0 auto;
+  gap: 2px;
+  height: var(--masthead-h);
+  padding: 0 6px 0 16px;
+  border-radius: 14px;
+  background: rgba(8, 14, 22, 0.78);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  backdrop-filter: blur(18px) saturate(135%);
+  border: 1px solid var(--edge);
+  box-shadow:
+    inset 0 1px 0 rgba(239, 248, 255, 0.08),
+    0 12px 32px rgba(2, 5, 9, 0.38);
+}
+
+.masthead__brand {
+  flex: 0 0 auto;
+  margin-right: auto;
+  transition: opacity var(--t-fast) var(--ease);
 }
 
 /* "MILF Studios": one serif face, one run of text. MILF upright, Studios italic, the
@@ -315,18 +364,21 @@ p {
   outline-offset: 0;
 }
 
+
 .masthead__nav {
   display: flex;
   align-items: center;
-  gap: clamp(14px, 3vw, 32px);
+  gap: 2px;
+  transition: opacity var(--t-fast) var(--ease);
 }
 
 .masthead__link {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
   min-height: 44px;
+  padding-inline: 10px;
+  border-radius: 10px;
   font-size: var(--fs-sm);
   font-weight: 600;
   letter-spacing: 0.02em;
@@ -339,14 +391,14 @@ p {
   color: var(--text);
 }
 
-/* The active section is an active control: a thin ice-blue rule under it. */
+/* The active section: a short silver-to-ice rule under it. */
 .masthead__link::after {
   content: '';
   position: absolute;
-  left: 0;
-  right: 0;
+  left: 10px;
+  right: 10px;
   bottom: 8px;
-  height: 2px;
+  height: 1px;
   background: var(--accent);
   transform: scaleX(0);
   transform-origin: left;
@@ -361,31 +413,326 @@ p {
   transform: scaleX(1);
 }
 
-.masthead__link--icon {
-  justify-content: center;
-  min-width: 44px;
-}
-
-.masthead__link-text {
-  display: none;
+/* Very narrow phones: Films and Series live in the footer and on the browse pages. */
+@media (max-width: 359px) {
+  .masthead__nav {
+    display: none;
+  }
 }
 
 @media (min-width: 900px) {
-  .masthead__inner {
-    min-height: var(--header-h);
-  }
-
   .wordmark {
     font-size: 1.875rem;
   }
 
-  .masthead__link--icon {
-    min-width: 0;
+  .masthead__bar {
+    padding-left: 22px;
   }
 
-  .masthead__link-text {
-    display: inline;
+  .masthead__nav {
+    gap: 6px;
+    margin-right: 8px;
   }
+}
+
+/* While search is open the field takes the room it needs: on phones and tablets the whole
+   bar, on desktops the space beside the wordmark (which stays exactly where it is). */
+.masthead.is-searching .masthead__nav {
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 70ms linear,
+    visibility 0s linear 70ms;
+}
+
+@media (max-width: 767px) {
+  .masthead.is-searching .masthead__brand {
+    opacity: 0;
+    visibility: hidden;
+    transition:
+      opacity 120ms linear,
+      visibility 0s linear 120ms;
+  }
+}
+
+/* ---------- Header search ---------- */
+.masthead-search {
+  flex: 0 0 auto;
+}
+
+.masthead-search__trigger {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  transition: background-color var(--t-fast) var(--ease);
+}
+
+.masthead-search__trigger:hover {
+  background: rgba(239, 248, 255, 0.07);
+}
+
+.masthead-search__trigger:focus-visible {
+  border-radius: 10px;
+  outline-offset: -2px;
+}
+
+/* The field opens from the magnifying glass towards the left: its right edge stays where
+   the icon is and a clip reveals it right to left (text is never scaled, so it stays
+   crisp). Closed, it is a 44 px square exactly over the icon, invisible and inert. */
+.masthead-search__field {
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  right: 6px;
+  left: 6px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: 12px;
+  border-radius: 10px;
+  background: #0c1520;
+  box-shadow: inset 0 0 0 1px var(--edge-strong);
+  clip-path: inset(0 0 0 calc(100% - 44px) round 10px);
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    clip-path 260ms var(--ease-out),
+    opacity 120ms linear 140ms,
+    visibility 0s linear 260ms;
+}
+
+.masthead-search.is-open .masthead-search__field {
+  clip-path: inset(0 0 0 0 round 10px);
+  opacity: 1;
+  visibility: visible;
+  transition:
+    clip-path 280ms var(--ease-out),
+    opacity 0s,
+    visibility 0s;
+}
+
+.masthead-search__field:focus-within {
+  box-shadow:
+    inset 0 0 0 1px rgba(142, 223, 255, 0.75),
+    0 0 0 3px rgba(142, 223, 255, 0.14);
+}
+
+.masthead-search__glyph {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+}
+
+.masthead-search__input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0 6px 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  /* 16 px keeps iOS from zooming the page when the field is focused. */
+  font-size: 1rem;
+  outline: none;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.masthead-search__input::placeholder {
+  color: var(--text-faint);
+}
+
+.masthead-search__input::-webkit-search-cancel-button,
+.masthead-search__input::-webkit-search-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.masthead-search__input:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.masthead-search__clear,
+.masthead-search__close {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.masthead-search__clear {
+  width: 34px;
+}
+
+.masthead-search__clear svg {
+  padding: 3px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: rgba(239, 248, 255, 0.1);
+}
+
+.masthead-search__close {
+  min-width: 56px;
+  padding-inline: 10px;
+  font-size: var(--fs-sm);
+  font-weight: 650;
+  color: var(--text);
+  border-left: 1px solid var(--rule);
+}
+
+.masthead-search__clear:hover,
+.masthead-search__close:hover {
+  color: var(--accent-strong);
+}
+
+.masthead-search__clear:focus-visible,
+.masthead-search__close:focus-visible {
+  outline-offset: -3px;
+  border-radius: 8px;
+}
+
+.masthead-search__panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  right: 0;
+  max-height: calc(var(--visual-height, 100dvh) - var(--masthead-bottom) - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px;
+  border-radius: 14px;
+  border: 1px solid var(--edge);
+  background: rgba(10, 17, 27, 0.97);
+  box-shadow: 0 18px 48px rgba(2, 5, 9, 0.55);
+  animation: search-panel-in 180ms var(--ease-out);
+}
+
+.masthead-search__panel[hidden] {
+  display: none;
+}
+
+@keyframes search-panel-in {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0);
+  }
+}
+
+@media (min-width: 768px) {
+  .masthead-search__field,
+  .masthead-search__panel {
+    left: auto;
+    width: min(440px, calc(100% - 250px));
+  }
+
+  .masthead-search__panel {
+    right: 0;
+  }
+}
+
+.masthead-search__status {
+  padding: 8px 10px 6px;
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.masthead-search__status:empty {
+  padding: 0;
+}
+
+.masthead-search__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  transition: opacity var(--t-fast) var(--ease);
+}
+
+.masthead-search__list.is-stale {
+  opacity: 0.55;
+}
+
+.search-result {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  padding: 6px;
+  border-radius: 10px;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.search-result.is-active,
+.search-result:hover {
+  background: rgba(142, 223, 255, 0.07);
+  box-shadow: inset 0 0 0 1px rgba(142, 223, 255, 0.4);
+}
+
+.search-result__art {
+  flex: 0 0 auto;
+  width: 40px;
+  aspect-ratio: 2 / 3;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--surface);
+  box-shadow: 0 0 0 1px var(--rule);
+}
+
+.search-result__art img,
+.search-result__art .artwork-fallback {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.search-result__art .artwork-fallback__label {
+  display: none;
+}
+
+.search-result__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.search-result__name {
+  font-family: var(--font-display);
+  font-size: 1.1875rem;
+  line-height: 1.15;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search-result__meta {
+  font-size: 0.6875rem;
+  font-weight: 650;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.search-result--all {
+  justify-content: space-between;
+  min-height: 48px;
+  padding-inline: 10px;
+  font-size: var(--fs-sm);
+  font-weight: 650;
+  color: var(--text);
 }
 
 /* ---------- Footer ---------- */
@@ -434,40 +781,40 @@ p {
   text-underline-offset: 4px;
 }
 
-.colophon__credits {
-  display: grid;
-  gap: 2px;
-}
-
-.colophon__credits p {
-  margin: 0;
-}
-
+/* Credits: full-contrast text at a readable size on every screen. */
 .colophon__credit {
   color: var(--text);
+  font-size: 0.9375rem;
   font-weight: 600;
   letter-spacing: 0.02em;
   overflow-wrap: anywhere;
 }
 
+/* "Special credits to MILF Community" is always the last line of the footer. */
+.colophon__credit--last {
+  margin-top: var(--s2);
+  padding-top: var(--s4);
+  border-top: 1px solid var(--rule);
+}
+
 @media (min-width: 900px) {
   .colophon__inner {
-    grid-template-columns: auto 1fr auto;
+    grid-template-columns: 1fr auto;
     align-items: end;
     column-gap: var(--s7);
   }
 
-  .colophon__credits {
-    grid-column: 1 / 3;
-  }
-
-  .colophon__note {
-    grid-column: 3;
-    grid-row: 2;
+  .colophon__credit--last {
+    grid-column: 1 / -1;
   }
 }
 
 /* ---------- Buttons ---------- */
+/* Icons keep their size when a narrow button squeezes its label. */
+.button svg {
+  flex-shrink: 0;
+}
+
 .button {
   display: inline-flex;
   align-items: center;
@@ -522,8 +869,8 @@ p {
 
 .button--ghost {
   background: rgba(15, 24, 36, 0.55);
-  backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
 }
 
 .button--danger {
@@ -1046,6 +1393,7 @@ select.input {
 }
 
 /* ---------- Progress ---------- */
+/* A precise playback line: the fill is scaled to the exact fraction watched. */
 .progress-bar,
 .progress-line {
   position: absolute;
@@ -1053,7 +1401,7 @@ select.input {
   right: 0;
   bottom: 0;
   height: 3px;
-  background: rgba(239, 248, 255, 0.22);
+  background: rgba(239, 248, 255, 0.2);
   overflow: hidden;
 }
 
@@ -1065,35 +1413,49 @@ select.input {
   border-radius: var(--radius-pill);
 }
 
-.progress-bar__fill,
-.progress-line__fill {
+.progress-bar__fill {
   display: block;
   height: 100%;
   background: var(--accent);
+}
+
+.progress-line__fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: var(--accent);
+  transform: scaleX(var(--progress, 0));
+  transform-origin: left center;
 }
 
 .progress-line--stage {
   position: relative;
   display: block;
   width: min(100%, 360px);
+  height: 2px;
   margin-top: var(--s1);
 }
 
 /* ---------- Home hero ---------- */
-/* The stage: the home page's opening image and its one main action. */
+/* The opening frame, composed like a poster. Phones: the artwork fills the upper part of
+   the screen, cropped around the title's focal point (--focus-x/--focus-y), and the
+   copy sits below it. Wider screens: the artwork runs edge to edge. A local gradient sits
+   behind the copy only, so the rest of the image keeps its color. */
 .stage {
   position: relative;
   isolation: isolate;
-  display: grid;
-  min-height: min(calc(100svh - 56px), 152vw);
-  align-items: end;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-height: 100vh;
+  min-height: 100svh;
   overflow: hidden;
-  background: var(--surface);
+  background: var(--bg);
 }
 
 .stage__art {
   position: absolute;
-  inset: 0;
+  inset: 0 0 24% 0;
   z-index: -1;
 }
 
@@ -1107,40 +1469,55 @@ select.input {
 
 .stage__image {
   object-fit: cover;
-  /* Phones: a tall crop of the wide artwork, held on the right-of-center subject. */
-  object-position: 62% 35%;
+  object-position: var(--focus-x, 62%) var(--focus-y, 35%);
 }
 
 .stage__blank {
   background: repeating-linear-gradient(135deg, rgba(239, 248, 255, 0.025) 0 2px, transparent 2px 9px), var(--surface);
 }
 
+/* Only the lower edge of the artwork fades into the page. */
 .stage__art::after {
   content: '';
   position: absolute;
-  inset: 0;
-  background:
-    linear-gradient(to top, var(--bg) 0%, rgba(8, 14, 22, 0.86) 30%, rgba(8, 14, 22, 0.2) 62%, rgba(8, 14, 22, 0) 80%),
-    linear-gradient(to bottom, rgba(8, 14, 22, 0.45), transparent 18%);
+  inset: auto 0 0 0;
+  height: 42%;
+  background: linear-gradient(to top, var(--bg) 0%, rgba(8, 14, 22, 0.6) 45%, rgba(8, 14, 22, 0) 100%);
 }
 
 .stage__copy {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--s2);
-  padding: var(--s7) var(--gutter) var(--s5);
+  padding: 0 var(--gutter) calc(var(--s6) + var(--safe-bottom));
   max-width: 720px;
+}
+
+/* The local scrim behind the text. */
+.stage__copy::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: -72px 0 0 0;
+  background: linear-gradient(to top, var(--bg) 0%, rgba(8, 14, 22, 0.9) 58%, rgba(8, 14, 22, 0) 100%);
+  pointer-events: none;
 }
 
 .stage__title {
   font-family: var(--font-display);
   font-size: var(--fs-display);
   font-weight: 400;
-  line-height: 0.92;
+  line-height: 0.9;
   letter-spacing: -0.015em;
   text-wrap: balance;
   overflow-wrap: anywhere;
-  text-shadow: 0 2px 30px rgba(0, 0, 0, 0.45);
+  text-shadow: 0 2px 24px rgba(2, 5, 9, 0.5);
+}
+
+.stage .kicker {
+  /* Brighter than shelf kickers: it can sit over light artwork. */
+  color: #d3dfea;
 }
 
 .stage--resume .stage__title {
@@ -1148,14 +1525,14 @@ select.input {
 }
 
 .stage__line {
-  color: #d5e3ef;
+  color: #d9e6f1;
   font-size: var(--fs-sm);
   font-weight: 600;
   letter-spacing: 0.01em;
 }
 
 .stage__synopsis {
-  color: #d5e3ef;
+  color: #d9e6f1;
   max-width: 36rem;
   margin-top: var(--s1);
   display: -webkit-box;
@@ -1189,26 +1566,37 @@ select.input {
 }
 
 .stage--skeleton {
-  min-height: min(calc(100svh - 56px), 152vw);
+  min-height: 100vh;
+  min-height: 100svh;
 }
 
 @media (min-width: 700px) {
   .stage {
-    min-height: min(76vh, 820px);
+    min-height: min(100svh, 940px);
+  }
+
+  .stage__art {
+    inset: 0;
   }
 
   .stage__image {
-    object-position: 68% 30%;
+    object-position: var(--focus-x, 68%) var(--focus-y, 30%);
   }
 
   .stage__art::after {
-    background:
-      linear-gradient(90deg, rgba(8, 14, 22, 0.95) 0%, rgba(8, 14, 22, 0.72) 36%, rgba(8, 14, 22, 0) 70%),
-      linear-gradient(to top, var(--bg) 0%, rgba(8, 14, 22, 0) 30%);
+    height: 26%;
+    background: linear-gradient(to top, var(--bg) 0%, rgba(8, 14, 22, 0) 100%);
   }
 
   .stage__copy {
-    padding: var(--s8) var(--gutter) var(--s7);
+    padding: 0 var(--gutter) clamp(56px, 9vh, 96px);
+    max-width: 760px;
+  }
+
+  /* A soft pool of shadow anchored behind the copy, lower left. */
+  .stage__copy::before {
+    inset: -45% -55% -25% calc(-1 * var(--gutter));
+    background: radial-gradient(ellipse 62% 70% at 34% 62%, rgba(8, 14, 22, 0.9) 0%, rgba(8, 14, 22, 0.78) 45%, rgba(8, 14, 22, 0.34) 74%, rgba(8, 14, 22, 0) 100%);
   }
 
   .stage__synopsis {
@@ -1221,7 +1609,7 @@ select.input {
   }
 
   .stage--skeleton {
-    min-height: min(76vh, 820px);
+    min-height: min(100svh, 940px);
   }
 }
 
@@ -1342,7 +1730,15 @@ select.input {
 }
 
 /* ---------- Poster card ---------- */
+/* Touch: the title sits under the poster and a small play button rests on its corner.
+   Mouse: the shelf is pure artwork; hovering or focusing a poster reveals its title
+   and the play action over the art. */
 .poster-card {
+  position: relative;
+  container-type: inline-size;
+}
+
+.poster-card__link {
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1358,6 +1754,7 @@ select.input {
   background: var(--surface);
   margin-bottom: 10px;
   box-shadow: 0 0 0 1px var(--rule);
+  transition: box-shadow var(--t-fast) var(--ease);
 }
 
 .poster-card__frame img,
@@ -1368,17 +1765,19 @@ select.input {
   transition: transform var(--t) var(--ease), opacity var(--t) var(--ease);
 }
 
-.poster-card:hover .poster-card__frame img {
-  transform: scale(1.03);
-}
-
-.poster-card:focus-visible {
+.poster-card__link:focus-visible {
   outline: none;
   box-shadow: none;
 }
 
-.poster-card:focus-visible .poster-card__frame {
-  box-shadow: var(--glow);
+.poster-card__link:focus-visible .poster-card__frame {
+  box-shadow:
+    0 0 0 2px var(--accent),
+    var(--glow-soft);
+}
+
+.poster-card__veil {
+  display: none;
 }
 
 .poster-card__name {
@@ -1397,6 +1796,151 @@ select.input {
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--text-muted);
+}
+
+/* Touch: a 44 px target whose visible disc sits on the poster's lower right corner. */
+.poster-card__play {
+  position: absolute;
+  top: calc(150cqw - 48px);
+  right: 2px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  color: var(--accent-ink);
+  text-decoration: none;
+}
+
+.poster-card__play::before {
+  content: '';
+  position: absolute;
+  inset: 6px;
+  border-radius: 50%;
+  background: rgba(142, 223, 255, 0.94);
+  box-shadow: 0 2px 10px rgba(2, 5, 9, 0.5);
+}
+
+.poster-card__play svg {
+  position: relative;
+}
+
+.poster-card__play-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.poster-card__play:focus-visible {
+  outline-offset: -2px;
+  border-radius: 50%;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .poster-card__name,
+  .poster-card__meta {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .poster-card__frame {
+    margin-bottom: 0;
+  }
+
+  .poster-card:hover .poster-card__frame img {
+    transform: scale(1.03);
+  }
+
+  .poster-card:hover .poster-card__frame {
+    box-shadow: 0 0 0 1px var(--edge-strong);
+  }
+
+  .poster-card__veil {
+    position: absolute;
+    inset: auto 0 0 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    padding: 56px 12px 58px;
+    background: linear-gradient(to top, rgba(4, 8, 13, 0.94) 0%, rgba(4, 8, 13, 0.78) 55%, rgba(4, 8, 13, 0) 100%);
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+    transition:
+      opacity var(--t) var(--ease),
+      transform var(--t) var(--ease);
+  }
+
+  .poster-card__veil-name {
+    font-family: var(--font-display);
+    font-size: 1.25rem;
+    line-height: 1.05;
+    color: var(--text);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .poster-card__veil-meta {
+    font-size: 0.625rem;
+    font-weight: 650;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+  }
+
+  .poster-card__play {
+    top: calc(150cqw - 48px);
+    left: 12px;
+    right: auto;
+    width: auto;
+    height: 36px;
+    display: inline-flex;
+    gap: 6px;
+    padding: 0 14px 0 12px;
+    border-radius: var(--r-control);
+    background: var(--accent);
+    font-size: var(--fs-sm);
+    font-weight: 700;
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+    transition:
+      opacity var(--t) var(--ease),
+      transform var(--t) var(--ease),
+      box-shadow var(--t-fast) var(--ease);
+  }
+
+  .poster-card__play::before {
+    display: none;
+  }
+
+  .poster-card__play-label {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip-path: none;
+  }
+
+  .poster-card__play:hover,
+  .poster-card__play:focus-visible {
+    box-shadow: var(--glow);
+    border-radius: var(--r-control);
+  }
+
+  .poster-card:hover .poster-card__veil,
+  .poster-card:focus-within .poster-card__veil,
+  .poster-card:hover .poster-card__play,
+  .poster-card:focus-within .poster-card__play {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 /* ---------- Continue Watching card ---------- */
@@ -1519,7 +2063,7 @@ select.input {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  object-position: 62% 35%;
+  object-position: var(--focus-x, 62%) var(--focus-y, 35%);
 }
 
 .title-page__art::after {
@@ -1575,8 +2119,8 @@ select.input {
   z-index: 30;
   padding: 10px var(--gutter) calc(10px + var(--safe-bottom));
   background: rgba(8, 14, 22, 0.94);
-  backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
   border-top: 1px solid var(--rule);
 }
 
@@ -1691,8 +2235,8 @@ select.input {
     padding: 0;
     margin: var(--s2) 0;
     background: none;
-    backdrop-filter: none;
     -webkit-backdrop-filter: none;
+    backdrop-filter: none;
     border: 0;
   }
 
@@ -2489,8 +3033,8 @@ a.episode-row:hover {
   padding: var(--s5);
   text-align: center;
   background: var(--scrim);
-  backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
   overflow-y: auto;
 }
 
@@ -2539,8 +3083,8 @@ a.episode-row:hover {
 
 .dialog::backdrop {
   background: rgba(4, 8, 13, 0.72);
-  backdrop-filter: blur(4px);
   -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
 }
 
 .dialog[open] {
@@ -2604,6 +3148,31 @@ a.episode-row:hover {
   display: flex;
   flex-direction: column;
   gap: var(--s2);
+}
+
+/* ---------- Scroll reveal (lib/reveal.ts) ---------- */
+/* Blocks that start below the reveal band (about 2 cm above the bottom of the screen)
+   wait slightly soft and a few pixels low, never blank, then settle once as they cross
+   it. Keyboard focus shows a block at once. Reduced motion: never soft. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-reveal='pending'] {
+    opacity: 0.45;
+    transform: translate3d(0, 10px, 0);
+    filter: blur(2.5px);
+  }
+
+  [data-reveal='in'] {
+    transition:
+      opacity 460ms var(--ease-out),
+      transform 520ms var(--ease-out),
+      filter 320ms var(--ease-out);
+  }
+
+  [data-reveal='pending']:focus-within {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
 }
 
 /* ---------- Reduced motion ---------- */

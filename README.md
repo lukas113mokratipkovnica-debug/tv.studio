@@ -8,7 +8,7 @@ and the playback-problem queue). Private access is **disabled until you set a pa
 (see [Private Access Setup](#private-access-setup)).
 
 - Future production address: **https://tv.milf-studios.com**
-- Footer credits: **Developed by Lucas Advanced Technologies** and **Special credits to MILF COMMUNITY**
+- Footer credits: **Developed by Lucas**, and **Special credits to MILF Community** as the last line of the footer
 - Language: English (en-US)
 
 | Part | Technology |
@@ -447,11 +447,14 @@ Passwords are never environment variables: you set them in the Shell (step 5).
    play again.
 2. Tap a film, tap **Watch Movie**, and check the video plays; tap a series and try
    **Play S1:E1**.
-3. Scroll to the bottom: the footer shows *Developed by Lucas Advanced Technologies* and
-   *Special credits to MILF COMMUNITY*.
-4. Double-tap the **F** in the header wordmark, enter your owner password, and you land
+3. Scroll down: shelves settle into focus as they arrive near the bottom of the screen,
+   and the floating header slides away; scroll up a little and it returns. Tap the
+   magnifying glass at the top right and type a title: results appear as you type.
+4. Scroll to the bottom: the footer shows *Developed by Lucas*, and the very last line
+   is *Special credits to MILF Community*.
+5. Double-tap the **F** in the header wordmark, enter your owner password, and you land
    in the Owner Panel. A single tap does nothing.
-5. To see the intro again, clear the site's data: **Settings → Apps → Safari → Advanced
+6. To see the intro again, clear the site's data: **Settings → Apps → Safari → Advanced
    → Website Data**, swipe left on the site, **Delete**.
 
 ### Later
@@ -683,7 +686,9 @@ Expected result: `Imported "My First Movie" (my-first-movie).`
 `title.json` fields: `id` (lowercase letters, numbers, and hyphens; it becomes the web
 address), `kind` (`movie` or `series`), `name`, `synopsis`, `year`, `maturityRating`,
 `genres`, `featured` (`true` puts it in the home page hero), `poster`, `backdrop`,
-`video`, `hls` (`true` makes HLS streaming files), and `captions` (file, language, label,
+`backdropFocus` (optional, `{ "x": 36, "y": 74 }`: where the subject of the backdrop
+sits, in percent of its width and height; phones crop the hero around this point and
+the Owner Panel can change it), `video`, `hls` (`true` makes HLS streaming files), and `captions` (file, language, label,
 default).
 
 The `imports/` folder is ignored by Git, so large video files never end up in the
@@ -740,6 +745,28 @@ page unlocks by itself.
 - While it plays, the page underneath loads but cannot scroll, take focus or start video.
 - Code: `web/src/lib/intro.ts` (gate, lock, deadline) and `web/src/intro/` (scene).
   Tests: `tests/e2e/intro.spec.ts`. To see it again, clear the site's data in the browser.
+
+## Interface: header, search, and scroll reveal
+
+- **Floating header.** A dark translucent bar inset from the screen edges (and the iPhone
+  safe area), with a thin silver edge. It hides after a deliberate scroll down (28 px) and
+  returns after 10 px of scrolling up; tiny movements and iOS rubber-banding are ignored.
+  It stays visible while search is open or keyboard focus is inside it.
+  Code: `web/src/components/Header.tsx`, `web/src/lib/autoHideHeader.ts`.
+- **Search.** Only a magnifying glass at the top right. Tapping it opens the field from
+  that icon towards the left (280 ms) and puts the cursor in it, so the iPhone keyboard
+  opens at once. Results come from the catalog as you type; Arrow keys and Enter choose a
+  result, Escape closes search and returns focus to the icon, and a tap outside closes it.
+  An older response never replaces the results of a newer query.
+  Code: `web/src/components/HeaderSearch.tsx`.
+- **Scroll reveal.** Shelves below the opening view wait slightly soft and a few pixels
+  low, then settle as they cross a band about 2 cm (64-80 px) above the bottom of the
+  screen. One shared IntersectionObserver, no scroll listeners. The hero, direct links,
+  focused content, the footer, the player and dialogs are never affected, and reduced
+  motion turns it off. Code: `web/src/lib/reveal.ts`.
+- **Hero focal point.** Each title can set `backdropFocus` (`title.json`, or the Owner
+  API `PATCH /api/owner/titles/{id}` with `{"backdropFocus": {"x": 36, "y": 74}}`); phones
+  crop the hero around it so a face stays in frame.
 
 ## Daily catalog check
 

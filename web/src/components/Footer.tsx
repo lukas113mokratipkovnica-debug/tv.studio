@@ -12,11 +12,14 @@ export function Footer() {
           <Link to="/browse?type=series">Series</Link>
           <Link to="/search">Search</Link>
         </nav>
-        <div className="colophon__credits" data-testid="footer-credits">
-          <p className="colophon__credit">Developed by Lucas Advanced Technologies</p>
-          <p className="colophon__credit">Special credits to MILF COMMUNITY</p>
-        </div>
+        <p className="colophon__credit" data-testid="footer-developer">
+          Developed by Lucas
+        </p>
         <p className="colophon__note">© {new Date().getFullYear()} MILF Studios. Free to watch, no account needed.</p>
+        {/* Always the last line of the footer. */}
+        <p className="colophon__credit colophon__credit--last" data-testid="footer-community">
+          Special credits to MILF Community
+        </p>
       </div>
     </footer>
   );

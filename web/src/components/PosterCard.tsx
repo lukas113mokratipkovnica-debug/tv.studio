@@ -1,30 +1,70 @@
 import { Link } from 'react-router';
 
 import type { TitleSummary } from '../api';
+import { summaryTarget } from '../lib/playTarget';
+import { prefetchPlayback, prefetchWatchChunk } from '../lib/prefetch';
 import { Artwork } from './Artwork';
+import { Icon } from './Icon';
 
 export const POSTER_SIZES = '(min-width: 1200px) 200px, (min-width: 768px) 180px, (min-width: 480px) 30vw, 42vw';
 
+export function titleMeta(title: TitleSummary): string {
+  return title.kind === 'movie'
+    ? `Film · ${title.year}`
+    : `Series · ${title.seasonCount === 1 ? '1 season' : `${title.seasonCount ?? 0} seasons`}`;
+}
+
+/**
+ * A portrait poster. The poster opens the title page; a separate play action starts (or
+ * resumes) it directly. With a mouse, hovering or focusing the poster reveals its title
+ * and the play action over the artwork; on touch screens both stay visible without hover
+ * (the title below the poster, a small play button on its corner).
+ */
 export function PosterCard({ title, priority = false }: { title: TitleSummary; priority?: boolean }) {
-  const meta =
-    title.kind === 'movie'
-      ? `Film · ${title.year}`
-      : `Series · ${title.seasonCount === 1 ? '1 season' : `${title.seasonCount ?? 0} seasons`}`;
+  const target = summaryTarget(title);
+  const warm = () => {
+    prefetchWatchChunk();
+    prefetchPlayback(title.id);
+  };
   return (
-    <Link to={`/title/${encodeURIComponent(title.id)}`} className="poster-card" data-testid="poster-card" data-title-id={title.id}>
-      <span className="poster-card__frame">
-        <Artwork
-          image={title.poster}
-          alt=""
-          sizes={POSTER_SIZES}
-          className="poster-card__image"
-          shape="poster"
-          fallbackLabel={title.name}
-          priority={priority}
-        />
-      </span>
-      <span className="poster-card__name">{title.name}</span>
-      <span className="poster-card__meta">{meta}</span>
-    </Link>
+    <div className="poster-card">
+      <Link
+        to={`/title/${encodeURIComponent(title.id)}`}
+        className="poster-card__link"
+        data-testid="poster-card"
+        data-title-id={title.id}
+        data-row-item=""
+      >
+        <span className="poster-card__frame">
+          <Artwork
+            image={title.poster}
+            alt=""
+            sizes={POSTER_SIZES}
+            className="poster-card__image"
+            shape="poster"
+            fallbackLabel={title.name}
+            priority={priority}
+          />
+          <span className="poster-card__veil" aria-hidden="true">
+            <span className="poster-card__veil-name">{title.name}</span>
+            <span className="poster-card__veil-meta">{titleMeta(title)}</span>
+          </span>
+        </span>
+        <span className="poster-card__name">{title.name}</span>
+        <span className="poster-card__meta">{titleMeta(title)}</span>
+      </Link>
+      <Link
+        to={target.path}
+        className="poster-card__play"
+        aria-label={`${target.label}: ${title.name}`}
+        onPointerEnter={warm}
+        onFocus={warm}
+        data-testid="poster-play"
+        data-kind={target.kind}
+      >
+        <Icon name={target.kind === 'next' ? 'next' : 'play'} size={16} />
+        <span className="poster-card__play-label">{target.kind === 'resume' ? 'Resume' : 'Play'}</span>
+      </Link>
+    </div>
   );
 }

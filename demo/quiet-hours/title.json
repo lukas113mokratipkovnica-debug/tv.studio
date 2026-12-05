@@ -9,6 +9,7 @@
   "featured": false,
   "poster": "poster.jpg",
   "backdrop": "backdrop.jpg",
+  "backdropFocus": { "x": 44, "y": 70 },
   "hls": false,
   "episodes": [
     {

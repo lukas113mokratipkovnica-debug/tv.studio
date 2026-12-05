@@ -16,8 +16,11 @@ test.describe('Browsing', () => {
     await expect(page.getByRole('heading', { name: 'Series', exact: true })).toBeVisible();
     // No playback history yet, so no Continue Watching row.
     await expect(page.getByTestId('row-continue-watching')).toHaveCount(0);
-    await expect(page.getByText('Developed by Lucas Advanced Technologies', { exact: true })).toBeVisible();
-    await expect(page.getByText('Special credits to MILF COMMUNITY', { exact: true })).toBeVisible();
+    await expect(page.getByTestId('footer-developer')).toHaveText('Developed by Lucas');
+    await expect(page.getByTestId('footer-community')).toHaveText('Special credits to MILF Community');
+    // The community credit is the very last line of the footer.
+    expect(await page.locator('.colophon__inner > :last-child').getAttribute('data-testid')).toBe('footer-community');
+    await expect(page.getByText(/Lucas Advanced Technologies|MILF COMMUNITY/)).toHaveCount(0);
   });
 
   test('images reserve space, the featured image loads first, and posters lazy-load', async ({ page }) => {
@@ -121,10 +124,13 @@ test.describe('Browsing', () => {
 
   test('journey: home → search → movie details → playback', async ({ page }) => {
     await page.goto('/');
+    // Header search: the field opens in place with the cursor in it.
     await page.getByTestId('nav-search').click();
-    await expect(page).toHaveURL(/\/search$/);
-    await expect(page.getByTestId('search-input')).toBeFocused();
-    await page.getByTestId('search-input').fill('orchard');
+    await expect(page.getByTestId('header-search-input')).toBeFocused();
+    await page.getByTestId('header-search-input').fill('orchard');
+    await expect(page.getByTestId('header-search-result')).toHaveCount(1);
+    // Enter with no result highlighted opens the full results page.
+    await page.getByTestId('header-search-input').press('Enter');
     await expect(page).toHaveURL(/\/search\?q=orchard$/);
     await expect(page.getByRole('heading', { level: 1 })).toHaveText('Results for “orchard”');
     await page.getByTestId('results').getByTestId('poster-card').first().click();
